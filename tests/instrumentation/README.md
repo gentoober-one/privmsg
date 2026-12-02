@@ -22,3 +22,11 @@ python3 tests/instrumentation/galaxy_attachments.py --adb "$PWD/tools/adb-window
 ```
 
 O provedor Android, privado à sonda, gera bytes sintéticos e verifica a saída em memória. O peer Linux usa somente uma pasta temporária privada para dados sintéticos. As amostras têm os tipos `audio/ogg` e `video/mp4`, mas seus bytes são aleatórios: o ensaio verifica transporte e integridade, não a reprodução de mídia. O reinício e a eventual remoção afetam apenas o pacote de teste.
+
+Para testar respostas vinculadas nos dois sentidos e a persistência após reiniciar a sonda, execute:
+
+```sh
+python3 tests/instrumentation/galaxy_reply.py --adb "$PWD/tools/adb-windows" --serial SERIAL_DO_APARELHO --execute
+```
+
+O roteiro usa apenas mensagens sintéticas, confirma as duas fingerprints, compara os IDs e as referências e remove a sonda ao terminar. Não automatiza a interface visual; o gesto e a rolagem são exercitados pela sonda descrita em `tests/notifications/README.md`.

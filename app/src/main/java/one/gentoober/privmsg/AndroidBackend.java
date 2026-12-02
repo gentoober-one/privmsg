@@ -86,7 +86,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             case "accept_invite": return acceptInvite(alias(args), args.getString("invite"));
             case "get_conversation": return conversation(args.getString("relation"));
             case "confirm_fingerprints": return confirm(args.getString("relation"));
-            case "send_message": return sendMessage(args.getString("relation"), args.getString("text"));
+            case "send_message": return sendMessage(args.getString("relation"), args.getString("text"), replyReference(args));
             case "send_attachment": return sendAttachment(args.getString("relation"), args.getString("name"), args.getString("mime"), args.getString("uri"));
             case "save_attachment": return saveAttachment(args.getString("relation"), args.getString("id"), args.getString("uri"));
             case "delete_attachment": return deleteAttachment(args.getString("relation"), args.getString("id"));
@@ -189,14 +189,30 @@ public final class AndroidBackend implements PrivmsgBackend {
         // Transmission is scheduled separately to avoid declaring remote confirmation prematurely.
         schedulePump(id); return okay();
     }
-    private JSONObject sendMessage(String id,String text) throws Exception {
+    // A reply contains only the referenced ID; the preview is resolved locally.
+    // Never trust or copy a peer-supplied quotation into the conversation.
+    private static String replyReference(JSONObject message) throws Exception {
+        if (!message.has("reply_to")) return null;
+        Object value=message.get("reply_to");
+        if (!(value instanceof String) || !((String)value).matches("[a-f0-9]{64}")) throw new Exception("referência inválida");
+        return (String)value;
+    }
+    private JSONObject sendMessage(String id,String text,String replyTo) throws Exception {
         JSONObject c=contact(id); if (!c.optBoolean("local_verified") || !c.optBoolean("peer_verified") || c.optBoolean("blocked") || c.optBoolean("key_changed")) throw new Exception("contato não verificado");
         if (text == null || text.isEmpty() || text.getBytes(StandardCharsets.UTF_8).length>12000) throw new Exception("mensagem inválida");
         JSONArray list=c.getJSONArray("messages"); if (list.length()>=500) throw new Exception("limite de mensagens");
+        if (replyTo != null) {
+            boolean found=false;
+            for(int i=0;i<list.length();i++) if(replyTo.equals(list.getJSONObject(i).optString("id"))) { found=true; break; }
+            if (!found) throw new Exception("mensagem de referência indisponível");
+        }
         long created=now();
         JSONObject m=envelope(id,c,"text").put("text",text).put("created",created).put("expires",created+QUEUE_AGE);
+        if (replyTo != null) m.put("reply_to",replyTo);
         byte[] cipher=pgp(id).seal(m,c.getString("local_fpr"),c.getString("peer_fpr"));
-        list.put(new JSONObject().put("id",m.getString("id")).put("direction","out").put("text",text).put("delivery","queued").put("cipher",b64(cipher)).put("expires",m.getLong("expires")));
+        JSONObject stored=new JSONObject().put("id",m.getString("id")).put("direction","out").put("text",text).put("delivery","queued").put("cipher",b64(cipher)).put("expires",m.getLong("expires"));
+        if (replyTo != null) stored.put("reply_to",replyTo);
+        list.put(stored);
         save(); schedulePump(id); return okay();
     }
     private JSONObject block(String id) throws Exception {
@@ -346,11 +362,15 @@ public final class AndroidBackend implements PrivmsgBackend {
             String text=msg.getString("text");
             if(created>time+86400 || expires!=created+QUEUE_AGE || expires<=time || text.getBytes(StandardCharsets.UTF_8).length>12000) throw new Exception("mensagem inválida");
             JSONObject seen=c.getJSONObject("seen"); String messageId=msg.getString("id");
+            String replyTo=replyReference(msg);
+            if(messageId.equals(replyTo)) throw new Exception("referência inválida");
             pruneSeen(c,time);
             if(!seen.has(messageId)) {
                 if(seen.length()>=20000) throw new Exception("limite de registros");
                 JSONArray history=c.getJSONArray("messages"); if(history.length()>=500) throw new Exception("limite de mensagens");
-                history.put(new JSONObject().put("id",messageId).put("direction","in").put("text",text));
+                JSONObject received=new JSONObject().put("id",messageId).put("direction","in").put("text",text);
+                if(replyTo!=null) received.put("reply_to",replyTo);
+                history.put(received);
                 seen.put(messageId,time+DEDUP_AGE);
                 java.util.Iterator<String> it=seen.keys(); java.util.ArrayList<String> expired=new java.util.ArrayList<>();
                 while(it.hasNext()) { String k=it.next(); if(seen.optLong(k)<=time) expired.add(k); }

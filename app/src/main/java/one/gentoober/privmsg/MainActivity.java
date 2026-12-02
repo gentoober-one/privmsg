@@ -20,6 +20,8 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -44,12 +46,15 @@ public final class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private PrivmsgBackend backend;
     private LinearLayout root, messages;
+    private ScrollView pageScroll;
+    private LinearLayout replyPreview;
+    private TextView replyDescription;
     private TextView stateLabel;
     private Button sendButton, verifyButton, attachButton;
     private EditText composer;
-    private String conversation, pendingRelation, pendingAttachment;
+    private String conversation, pendingRelation, pendingAttachment, replyingTo;
     private JSONObject currentConversation;
-    private boolean destroyed, inFlightPoll, enableAfterPermission;
+    private boolean destroyed, inFlightPoll, enableAfterPermission, scrollToLatest;
     private ProgressDialog progress;
 
     private interface Result { void accept(JSONObject value); }
@@ -133,6 +138,7 @@ public final class MainActivity extends Activity {
     }
     private void frame(String heading, String detail) {
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
+        pageScroll = scroll;
         root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(22), dp(24), dp(22), dp(24));
         scroll.addView(root); setContentView(scroll);
         TextView top = text("PRIVMSG", 12, Color.rgb(140, 194, 255), true); root.addView(top);
@@ -217,20 +223,33 @@ public final class MainActivity extends Activity {
     private void openConversation(String id) {
         conversation = id;
         currentConversation = null;
+        replyingTo = null;
+        scrollToLatest = true;
         frame("Conversa", "Aguardando conexão");
         stateLabel = text("Pendente de verificação", 15, MUTED, false); root.addView(stateLabel);
         verifyButton = button("Comparar fingerprints", this::verifyConversation);
         verifyButton.setEnabled(false);
         messages = new LinearLayout(this); messages.setOrientation(LinearLayout.VERTICAL); root.addView(messages);
+        replyPreview = new LinearLayout(this); replyPreview.setOrientation(LinearLayout.VERTICAL);
+        replyDescription = text("", 14, MUTED, false); replyPreview.addView(replyDescription);
+        Button cancelReply = new Button(this); cancelReply.setText("Cancelar resposta"); cancelReply.setAllCaps(false);
+        cancelReply.setOnClickListener(v -> clearReply()); replyPreview.addView(cancelReply);
+        replyPreview.setVisibility(View.GONE); root.addView(replyPreview);
         composer = input("Escreva uma mensagem"); composer.setSingleLine(false);
         composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         root.addView(composer);
         sendButton = button("Enviar", () -> {
             String text = composer.getText().toString(); if (text.isEmpty()) return;
             JSONObject request = args("relation", conversation); try { request.put("text", text); } catch (Exception ignored) { }
+            String replyAtSend = replyingTo;
+            try { if (replyAtSend != null) request.put("reply_to", replyAtSend); } catch (Exception ignored) { return; }
             String idAtSend = conversation;
             call("send_message", request, result -> {
-                if (result != null && idAtSend.equals(conversation)) { composer.setText(""); refreshConversation(); }
+                if (result != null && idAtSend.equals(conversation)) {
+                    composer.setText("");
+                    if (java.util.Objects.equals(replyAtSend, replyingTo)) clearReply();
+                    scrollToLatest = true; refreshConversation();
+                }
             }, false);
         });
         sendButton.setEnabled(false);
@@ -370,6 +389,62 @@ public final class MainActivity extends Activity {
         background.setCornerRadius(dp(14));
         return background;
     }
+    private void clearReply() {
+        replyingTo = null;
+        if (replyPreview != null) replyPreview.setVisibility(View.GONE);
+    }
+    private String messageExcerpt(JSONObject item) {
+        String excerpt = "attachment".equals(item.optString("type"))
+                ? "Arquivo: " + safeName(item.optString("name", "arquivo")) : item.optString("text", "");
+        excerpt = excerpt.replaceAll("[\\p{Cntrl}\\s]+", " ").trim();
+        return excerpt.length() > 140 ? excerpt.substring(0, 140) + "…" : excerpt;
+    }
+    private JSONObject findMessage(JSONArray list, String id) {
+        if (list == null || id == null || id.isEmpty()) return null;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item != null && id.equals(item.optString("id"))) return item;
+        }
+        return null;
+    }
+    private String replySummary(JSONArray list, String id, String alias) {
+        JSONObject target = findMessage(list, id);
+        if (target == null) return "Mensagem original indisponível";
+        return ("out".equals(target.optString("direction")) ? "Você" : alias) + ": " + messageExcerpt(target);
+    }
+    private void selectReply(JSONObject item) {
+        String id = item.optString("id", "");
+        if (!id.matches("[a-f0-9]{64}") || conversation == null || currentConversation == null) return;
+        replyingTo = id;
+        replyDescription.setText("Respondendo a " + replySummary(currentConversation.optJSONArray("messages"), id, currentConversation.optString("alias", "Contato")));
+        replyPreview.setVisibility(View.VISIBLE);
+        composer.requestFocus();
+        pageScroll.post(() -> { if (conversation != null) pageScroll.scrollTo(0, Math.max(0, composer.getBottom() + dp(64) - pageScroll.getHeight())); });
+    }
+    private void enableSwipeReply(View card, JSONObject item) {
+        card.setOnTouchListener(new View.OnTouchListener() {
+            private float startX, startY;
+            private boolean swiping;
+            @Override public boolean onTouch(View view, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startX = event.getX(); startY = event.getY(); swiping = false; return true;
+                    case MotionEvent.ACTION_MOVE:
+                        float dx = event.getX() - startX, dy = event.getY() - startY;
+                        if (dx < -dp(20) && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                            swiping = true; view.getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (swiping && event.getX() - startX < -dp(60)) selectReply(item);
+                        view.getParent().requestDisallowInterceptTouchEvent(false); return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        view.getParent().requestDisallowInterceptTouchEvent(false); return true;
+                    default: return true;
+                }
+            }
+        });
+    }
     private void updateConversation(JSONObject value) {
         currentConversation = value;
         boolean confirmed = value.optBoolean("local_verified", false) && value.optBoolean("peer_verified", false);
@@ -381,6 +456,11 @@ public final class MainActivity extends Activity {
         sendButton.setEnabled(confirmed);
         attachButton.setEnabled(confirmed);
         verifyButton.setEnabled(!state.equals("blocked") && !state.equals("key_changed") && !value.optBoolean("local_verified", false));
+        final ScrollView scroll = pageScroll;
+        // Preserve a reader's position during polling. Entering a chat and
+        // sending a message explicitly request a scroll after layout.
+        final boolean shouldScroll = scrollToLatest;
+        scrollToLatest = false;
         messages.removeAllViews();
         JSONArray list = value.optJSONArray("messages");
         if (list != null) for (int i = 0; i < list.length(); i++) {
@@ -395,14 +475,25 @@ public final class MainActivity extends Activity {
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(dp(12), dp(9), dp(12), dp(9));
             card.setBackground(bubble(sent));
+            enableSwipeReply(card, item);
             LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-2, -2);
             if (sent) cardParams.setMargins(dp(28), 0, 0, 0); else cardParams.setMargins(0, 0, dp(28), 0);
             row.addView(card, cardParams);
             card.addView(text(sent ? "Você" : value.optString("alias", "Contato"), 12, MUTED, true));
+            String replyId = item.optString("reply_to", "");
+            if (!replyId.isEmpty()) {
+                TextView quoted = text("↳ " + replySummary(list, replyId, value.optString("alias", "Contato")), 13, MUTED, false);
+                quoted.setPadding(0, dp(4), 0, dp(4)); card.addView(quoted);
+            }
             boolean attachment = "attachment".equals(item.optString("type"));
             String content = attachment ? "Arquivo: " + safeName(item.optString("name", "arquivo")) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
             TextView line = text(content, 16, FG, false);
             line.setPadding(0, dp(4), 0, 0); card.addView(line);
+            if (item.optString("id", "").matches("[a-f0-9]{64}")) {
+                TextView reply = text("Responder", 13, MUTED, true);
+                reply.setPadding(0, dp(8), dp(8), dp(8));
+                reply.setOnClickListener(v -> selectReply(item)); card.addView(reply);
+            }
             if (attachment && !item.optString("id").isEmpty()) {
                 final String attachmentId = item.optString("id");
                 final String attachmentName = safeName(item.optString("name", "arquivo"));
@@ -420,6 +511,13 @@ public final class MainActivity extends Activity {
                 TextView delivery = text(displayState(item.optString("delivery", "waiting")), 12, MUTED, false);
                 delivery.setPadding(0, dp(4), 0, 0); delivery.setGravity(Gravity.END); card.addView(delivery);
             }
+        }
+        if (shouldScroll) {
+            final String id = conversation;
+            scroll.post(() -> {
+                if (id != null && id.equals(conversation) && pageScroll == scroll)
+                    scroll.scrollTo(0, Math.max(0, composer.getBottom() + dp(64) - scroll.getHeight()));
+            });
         }
     }
     private void verifyConversation() {

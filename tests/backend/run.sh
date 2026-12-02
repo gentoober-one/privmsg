@@ -15,11 +15,15 @@ fetch https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.
 fetch https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar "$TEMP/gson.jar" 57928d6e5a6edeb2abd3770a8f95ba44dce45f3b23b7a9dc2b309c581552a78b
 fetch https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/3.39.0/ecj-3.39.0.jar "$TEMP/ecj.jar" 01f5a92ac19bb2b3bf85e295a68f2c73c264369109158b566ce9b490af982948
 mkdir -p "$TEMP/classes"
+# Compile the exact released v0.5 coordinator from commit 504e986 under a
+# different class name. This works in source archives and shallow clones too.
+printf '%s  %s\n' 37cedc8e7c243527beffb2bb9080c5e31f4a73b72b8a84067f6ee9fa1cdead10 tests/backend/fixtures/AndroidBackend-v0.5.java.txt | sha256sum -c - >/dev/null
+sed 's/AndroidBackend/LegacyBackend/g' tests/backend/fixtures/AndroidBackend-v0.5.java.txt > "$TEMP/LegacyBackend.java"
 java -jar "$TEMP/ecj.jar" -17 -encoding UTF-8 -classpath "$TEMP/json.jar:$TEMP/gson.jar" -d "$TEMP/classes" \
  tests/openpgp/src/android/util/JsonToken.java tests/openpgp/src/android/util/JsonReader.java \
  tests/backend/src/android/util/Base64.java tests/backend/src/android/content/Context.java \
  tests/backend/src/one/gentoober/privmsg/GpgEngine.java tests/backend/src/one/gentoober/privmsg/SecureStore.java \
- tests/backend/src/one/gentoober/privmsg/TorBackend.java tests/backend/src/one/gentoober/privmsg/BackendTest.java tests/backend/src/one/gentoober/privmsg/BackendAttachmentsTest.java tests/backend/src/one/gentoober/privmsg/BackendMultiContactTest.java tests/backend/src/one/gentoober/privmsg/BackendQueueFairnessTest.java \
+ tests/backend/src/one/gentoober/privmsg/TorBackend.java tests/backend/src/one/gentoober/privmsg/BackendTest.java tests/backend/src/one/gentoober/privmsg/BackendAttachmentsTest.java tests/backend/src/one/gentoober/privmsg/BackendMultiContactTest.java tests/backend/src/one/gentoober/privmsg/BackendQueueFairnessTest.java tests/backend/src/one/gentoober/privmsg/BackendReplyTest.java tests/backend/src/one/gentoober/privmsg/BackendReplyLegacyTest.java "$TEMP/LegacyBackend.java" \
  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/OpenPgp.java \
  tests/common/src/one/gentoober/privmsg/MessageNotifications.java tests/common/src/one/gentoober/privmsg/DirectorySync.java tests/common/src/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java
 java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendTest "$TEMP"
@@ -29,3 +33,7 @@ java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.Bac
 java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendMultiContactTest "$TEMP"
 
 java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendQueueFairnessTest "$TEMP"
+
+java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendReplyTest "$TEMP"
+
+java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendReplyLegacyTest "$TEMP"

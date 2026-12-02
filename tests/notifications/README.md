@@ -1,6 +1,6 @@
 # Sonda isolada de notificações Android
 
-A sonda é um aplicativo separado (`one.gentoober.privmsg.notificationprobe`), com UID e backend fictício. Ela não abre o armazenamento, a rede, as identidades ou as conversas do aplicativo real. Verifica que o serviço em primeiro plano inicia e para e que o aviso recebido contém apenas o texto genérico esperado com visibilidade privada. A segunda sonda usa a interface real com dados sintéticos para verificar as cores distintas das mensagens e os controles de anexos. A sonda não comprova entrega por Tor nem o disparo de um aviso após a persistência de uma mensagem real.
+A sonda é um aplicativo separado (`one.gentoober.privmsg.notificationprobe`), com UID e backend fictício. Ela não abre o armazenamento, a rede, as identidades ou as conversas do aplicativo real. Verifica que o serviço em primeiro plano inicia e para e que o aviso recebido contém apenas o texto genérico esperado com visibilidade privada. A segunda sonda usa a interface real com dados sintéticos para verificar as cores distintas das mensagens, os controles de anexos, o gesto de resposta pela janela e a rolagem ao abrir e atualizar uma conversa. A sonda não comprova entrega por Tor nem o disparo de um aviso após a persistência de uma mensagem real.
 
 Compile com `tests/notifications/build.sh`. Com um aparelho Android conectado e desbloqueado, use o ADB apropriado ao ambiente (neste repositório, `tools/adb-windows` no WSL):
 
