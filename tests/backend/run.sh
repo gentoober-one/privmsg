@@ -19,7 +19,13 @@ java -jar "$TEMP/ecj.jar" -17 -encoding UTF-8 -classpath "$TEMP/json.jar:$TEMP/g
  tests/openpgp/src/android/util/JsonToken.java tests/openpgp/src/android/util/JsonReader.java \
  tests/backend/src/android/util/Base64.java tests/backend/src/android/content/Context.java \
  tests/backend/src/one/gentoober/privmsg/GpgEngine.java tests/backend/src/one/gentoober/privmsg/SecureStore.java \
- tests/backend/src/one/gentoober/privmsg/TorBackend.java tests/backend/src/one/gentoober/privmsg/BackendTest.java \
+ tests/backend/src/one/gentoober/privmsg/TorBackend.java tests/backend/src/one/gentoober/privmsg/BackendTest.java tests/backend/src/one/gentoober/privmsg/BackendAttachmentsTest.java tests/backend/src/one/gentoober/privmsg/BackendMultiContactTest.java tests/backend/src/one/gentoober/privmsg/BackendQueueFairnessTest.java \
  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/OpenPgp.java \
- app/src/main/java/one/gentoober/privmsg/AndroidBackend.java
+ tests/common/src/one/gentoober/privmsg/MessageNotifications.java tests/common/src/one/gentoober/privmsg/DirectorySync.java tests/common/src/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java
 java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendTest "$TEMP"
+
+java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendAttachmentsTest "$TEMP"
+
+java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendMultiContactTest "$TEMP"
+
+java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendQueueFairnessTest "$TEMP"

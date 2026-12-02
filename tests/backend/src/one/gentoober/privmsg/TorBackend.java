@@ -10,11 +10,16 @@ public class TorBackend {
     static final AtomicInteger COUNTER = new AtomicInteger();
     static volatile CountDownLatch barrier;
     static volatile boolean loseNextReply;
+    static volatile java.util.function.Predicate<JSONObject> loseCondition;
     static volatile boolean networkSuspended;
     static volatile boolean stallNextSend;
     static volatile CountDownLatch stallEntered;
     static volatile CountDownLatch stallRelease;
     static volatile CountDownLatch sentFrames;
+    // Simulate a peer that refuses large attachment frames but accepts text
+    // and small files, without inspecting encrypted application content.
+    static volatile boolean rejectLargePayloads;
+    static volatile CountDownLatch largeRejected;
     static final CountDownLatch loss = new CountDownLatch(1);
     static final ConcurrentHashMap<String,String> IDENTITIES = new ConcurrentHashMap<>();
     private final Context context;
@@ -27,7 +32,7 @@ public class TorBackend {
         onion = IDENTITIES.computeIfAbsent(context.getFilesDir().toString() + relation, x -> "a".repeat(54) + "abcdefghijklmnopqrstuvwxyz234567".charAt(n) + "d.onion");
         NETWORK.put(onion,this);
     }
-    public String getOnion() { return onion; }
+    public String getOnion() throws java.io.IOException { if (onion == null) throw new java.io.IOException("offline"); return onion; }
     public static void deleteRelation(Context c, String relation) { IDENTITIES.remove(c.getFilesDir().toString() + relation); }
     public void close() { if (onion != null) NETWORK.remove(onion,this); }
     public static byte[] inject(Context c, byte[] frame) throws Exception {
@@ -37,6 +42,10 @@ public class TorBackend {
     public static void closeContext(Context c) { for(TorBackend t:NETWORK.values()) if(t.context==c) t.close(); }
     public byte[] send(String host,byte[] payload) throws Exception {
         if (networkSuspended) throw new Exception("offline");
+        if (rejectLargePayloads && payload.length > 100000) {
+            CountDownLatch rejected=largeRejected; if(rejected!=null) rejected.countDown();
+            throw new Exception("unsupported frame");
+        }
         if (stallNextSend) {
             stallNextSend = false;
             stallEntered.countDown();
@@ -53,7 +62,7 @@ public class TorBackend {
         Thread thread=new Thread(task); thread.setDaemon(true); thread.start();
         byte[] result=task.get(5,TimeUnit.SECONDS);
         CountDownLatch sent=sentFrames; if(sent!=null) sent.countDown();
-        if(loseNextReply) { loseNextReply=false; loss.countDown(); throw new Exception("reply lost"); }
+        if(loseNextReply && (loseCondition == null || loseCondition.test(packet))) { loseNextReply=false; loss.countDown(); throw new Exception("reply lost"); }
         return result;
     }
 }

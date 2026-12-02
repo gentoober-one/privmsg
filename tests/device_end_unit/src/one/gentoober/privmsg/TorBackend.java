@@ -28,7 +28,7 @@ public class TorBackend {
         onion = IDENTITIES.computeIfAbsent(context.getFilesDir().toString() + relation, x -> "a".repeat(54) + "abcdefghijklmnopqrstuvwxyz234567".charAt(n) + "d.onion");
         NETWORK.put(onion,this);
     }
-    public String getOnion() { return onion; }
+    public String getOnion() throws java.io.IOException { if (onion == null) throw new java.io.IOException("offline"); return onion; }
     public static void deleteRelation(Context c, String relation) throws java.io.IOException { if(failDelete){failDelete=false;throw new java.io.IOException("synthetic Tor delete failure");} IDENTITIES.remove(c.getFilesDir().toString() + relation); }
     public void close() { if (onion != null) NETWORK.remove(onion,this); }
     public static byte[] inject(Context c, byte[] frame) throws Exception {

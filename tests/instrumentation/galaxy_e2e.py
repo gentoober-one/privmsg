@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = 'one.gentoober.privmsg.instrumentprobe'
+PACKAGE = 'one.gentoober.probe'
 COMPONENT = PACKAGE + '/one.gentoober.privmsg.InstrumentProbe'
 PHONE_TEXT = 'TesteSinteticoTelefone'
 LINUX_TEXT = 'TesteSinteticoLinux'
@@ -131,7 +131,9 @@ class Runner:
         except (ValueError, IndexError) as e:
             raise Failure('resposta inválida da sonda Android') from e
         if reply.get('ok') is not True:
-            raise Failure('ação recusada pela sonda Android')
+            details = ' '.join(str(reply.get(k, '')) for k in ('error', 'where', 'cause'))
+            if not re.fullmatch(r'[A-Za-z0-9_.:/ ]*', details): details = ''
+            raise Failure('ação ' + action + ' recusada pela sonda Android (' + details.strip() + ')')
         return reply
 
     def host(self, action, **args):

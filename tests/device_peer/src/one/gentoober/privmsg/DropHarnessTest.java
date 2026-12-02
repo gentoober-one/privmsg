@@ -45,7 +45,14 @@ public final class DropHarnessTest {
             synchronized(TorBackend.gate){TorBackend.holdNetwork=false;TorBackend.gate.notifyAll();}
             send.get(10,TimeUnit.SECONDS);pool.shutdownNow();
             if(TorBackend.lost.getCount()!=0 || TorBackend.dropNext.get())throw new AssertionError("target receipt not recorded");
-            System.out.println("OK: teste identifica mensagem designada, pausa envio e descarta somente seu recibo");
+            TorBackend.dropPayload="__next_message__";TorBackend.dropNext.set(true);
+            if (!new String(backend.send(host,"{\"kind\":\"join\"}".getBytes(StandardCharsets.UTF_8)),StandardCharsets.US_ASCII).equals("ok") || !TorBackend.dropNext.get()) throw new AssertionError("wrong packet targeted");
+            try {backend.send(host,"{\"kind\":\"message\"}".getBytes(StandardCharsets.UTF_8));throw new AssertionError("message receipt not dropped");}
+            catch(IOException expected) { }
+            if(TorBackend.dropNext.get()) throw new AssertionError("message drop not recorded");
+            byte[] large=("{\"payload\":\""+"x".repeat(600000)+"\"}").getBytes(StandardCharsets.US_ASCII);
+            if(!new String(backend.send(host,large),StandardCharsets.US_ASCII).equals("ok")) throw new AssertionError("large frame rejected");
+            System.out.println("OK: seleção de perda, pausa de envio e quadros grandes do adaptador isolado");
         }
     }
 }

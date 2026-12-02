@@ -2,7 +2,7 @@
 
 <img src="assets/privmsg-icon.png" alt="Ícone do Privmsg" width="128">
 
-Converse por texto com outra pessoa usando serviços onion do Tor e mensagens OpenPGP assinadas e cifradas. O aplicativo não pede telefone, e-mail, nome civil ou cadastro. Cada relação tem suas próprias chaves e seu próprio endereço onion; os apelidos são locais. Este é um projeto separado, inspirado no [encmsg](https://github.com/gentoober-one/encmsg).
+Converse individualmente e compartilhe arquivos usando serviços onion do Tor e mensagens OpenPGP assinadas e cifradas. O aplicativo não pede telefone, e-mail, nome civil ou cadastro. Cada relação tem suas próprias chaves e seu próprio endereço onion; os apelidos são locais. Este é um projeto separado, inspirado no [encmsg](https://github.com/gentoober-one/encmsg).
 
 **Esta versão é experimental e não passou por auditoria independente. Use apenas dados e mensagens de teste.** A conversa entre dois aparelhos Android ainda precisa ser verificada. Há limitações de proteção local e de distribuição dos componentes descritas abaixo.
 
@@ -21,18 +21,22 @@ Os executáveis GnuPG e suas bibliotecas vêm de pacotes Termux adaptados para A
 
 ## Primeiro uso
 
-1. Abra o aplicativo nos dois aparelhos e toque em **Criar perfil**. Mantenha os aplicativos abertos durante a conexão e a conversa; o início do Tor pode levar alguns minutos.
+1. Abra o aplicativo nos dois aparelhos e toque em **Criar perfil**. O início do Tor e a publicação do endereço onion podem levar alguns minutos. Para receber com a tela fechada, ative a conexão em segundo plano no aplicativo e permita as notificações; o Android ainda pode interromper o processo.
 2. Em um aparelho, toque em **Criar convite**, escolha um apelido local e envie o convite por um canal privado. No outro, toque em **Aceitar convite**, escolha um apelido local e cole o convite. Ele expira em um dia e pode ser usado uma vez.
 3. Abra a conversa em cada aparelho e toque em **Comparar fingerprints**. Compare os dois valores presencialmente ou por outro canal independente: a sua fingerprint deve coincidir com a que aparece como contato no outro aparelho, e vice-versa. Ambos devem confirmar a comparação. A função de QR ainda não está disponível.
 4. Com a verificação concluída nos dois lados, escreva e envie a mensagem. **Aguardando conexão** indica que o envio ainda não foi confirmado; **Entregue** significa que o aplicativo destinatário validou e guardou a mensagem. Não é recibo de leitura.
 
-Há suporte a uma relação por vez, texto individual e um aparelho por pessoa. Mensagens pendentes ficam em fila por até sete dias; para entregá-las, os dois aplicativos precisam estar abertos. A versão atual não oferece caixa postal offline, anexos, grupos ou sincronização entre dispositivos.
+É possível manter até 16 contatos, cada um com chaves e endereço onion próprios. As conversas continuam individuais, com um aparelho por pessoa. O Tor é compartilhado entre as relações para evitar uma inicialização completa por contato, mas cada endereço ainda precisa ser publicado na rede. Mensagens pendentes ficam em fila por até sete dias. A entrega exige que os aplicativos estejam conectados simultaneamente; não há caixa postal offline, grupos nem sincronização entre dispositivos.
+
+Use o botão de anexar na conversa para escolher um arquivo, áudio ou vídeo já existente. Os dois participantes precisam ter uma versão que aceite anexos: uma versão antiga não os receberá, e o envio permanecerá pendente. Cada arquivo pode ter até 50 MiB; o espaço total reservado para anexos é de 200 MiB por aparelho. Os fragmentos são assinados, cifrados e reenviados quando necessário; arquivos grandes podem demorar na rede Tor. O destinatário escolhe onde salvar uma cópia, e pode excluir o anexo do aplicativo. O remetente também pode remover anexos concluídos ou cancelar um envio pendente; um arquivo cuja transferência já estiver em andamento ainda poderá chegar ao destinatário. Não há gravação de voz ou vídeo dentro do aplicativo.
+
+As mensagens recebidas geram uma notificação genérica, sem texto ou nome do contato. No Android 13 ou superior é necessário permitir notificações. A conexão opcional em segundo plano mostra uma notificação persistente e pode consumir bateria; ela não garante que o Android manterá o aplicativo ativo.
 
 Para interromper a comunicação, abra a conversa e escolha **Bloquear contato**. Para removê-la deste aparelho, use **Encerrar relação**. Se aparecer **Chave alterada**, a conversa é suspensa: encerre a relação, crie outro convite e compare novamente as duas fingerprints. Ao perder um aparelho, peça ao contato que encerre a relação antiga e repitam esse processo com novas chaves.
 
 ## Privacidade e limites
 
-O estado do aplicativo é cifrado usando o Android Keystore. As chaves privadas GnuPG, porém, não têm senha, e histórico e mensagens pendentes ainda não oferecem retenção configurável separada. Encerrar uma relação removeu seus dados e chaves no ensaio descrito abaixo, mas não garante exclusão física de backups, snapshots ou memória flash.
+O estado do aplicativo e os fragmentos de anexos armazenados pelo aplicativo são cifrados usando o Android Keystore. Uma cópia exportada fica sob as regras do local escolhido pelo usuário e pode não estar cifrada. Os nomes internos dos fragmentos usam identificadores aleatórios, mas a estrutura e os tamanhos aproximados dos arquivos ainda podem revelar quantos fragmentos pertencem a uma relação para quem inspecionar o armazenamento. As chaves privadas GnuPG, porém, não têm senha, e histórico e mensagens pendentes ainda não oferecem retenção configurável separada. Encerrar uma relação removeu seus dados e chaves no ensaio descrito abaixo, mas não garante exclusão física de backups, snapshots ou memória flash.
 
 Um aparelho comprometido pode expor conversas e chaves. O Tor dificulta identificar as pontas da conexão, mas não impede toda correlação de horários e volumes de tráfego. As assinaturas OpenPGP podem demonstrar autoria a terceiros. O uso convencional de OpenPGP não oferece sigilo futuro: a obtenção posterior de uma chave privada pode permitir decifrar mensagens antigas capturadas.
 
@@ -44,11 +48,13 @@ Os testes abaixo usam identidades sintéticas e GnuPG real no Linux. Também pre
 ./tests/openpgp/run.sh
 ./tests/backend/run.sh
 ./tests/test-tor-host.sh
+./tests/attachments/run.sh
+./tests/tor_shutdown/test-dynamic.sh
 ```
 
 Os testes de backend simulam Android, Keystore e Tor; o teste SOCKS simula o proxy. O teste adicional `./tests/backend_tor/run.sh` usa Tor e GnuPG reais no Linux, mas simula adaptadores Android e armazenamento. Nenhum desses testes de host comprova sozinho o funcionamento dos processos nativos ou do ciclo de vida no Android.
 
-Em um Samsung Galaxy S20 FE com Android 13, foram exercitados GnuPG ARM64, Keystore e um serviço onion real. Uma conversa sintética entre o Galaxy e um perfil Linux descartável verificou a comparação bilateral de fingerprints, mensagens nos dois sentidos, confirmação de entrega, perda de confirmação, reinício, reenvio com deduplicação e encerramento da relação. Outros modelos e uma conversa entre dois aparelhos Android ainda precisam de teste. As instruções e restrições do ensaio estão em [tests/device_peer/README.md](tests/device_peer/README.md).
+Em um Samsung Galaxy S20 FE com Android 13, foram exercitados GnuPG ARM64, Keystore e um serviço onion real. Uma conversa sintética entre o Galaxy e um perfil Linux descartável verificou a comparação bilateral de fingerprints, mensagens nos dois sentidos, confirmação de entrega, perda de confirmação, reinício, reenvio com deduplicação e encerramento da relação. Na atualização com anexos, outro ensaio isolado no mesmo modelo trocou um áudio sintético do Android para o Linux e um vídeo sintético no sentido inverso, conferindo os bytes; o vídeo também passou por perda de recibo e reinício. As amostras usam bytes gerados, sem testar reprodução de mídia. Uma execução separada do teste host com dois processos Tor não conseguiu completar o convite no prazo, e a conexão mostrou grande variação de tempo. Outros modelos e o fluxo atualizado entre dois aparelhos Android ainda precisam de teste. As instruções e restrições do ensaio estão em [tests/device_peer/README.md](tests/device_peer/README.md).
 
 As decisões e o histórico técnico estão em [PORTABILIDADE.md](PORTABILIDADE.md) e [TOR_ANDROID.md](TOR_ANDROID.md); alguns trechos descrevem uma prévia anterior.
 

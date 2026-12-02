@@ -1,6 +1,7 @@
 package one.gentoober.privmsg;
 import android.content.Context;
 import org.json.JSONObject;
+import org.json.JSONArray;
 import java.io.File;
 import java.util.concurrent.*;
 
@@ -33,9 +34,16 @@ public class BackendTest {
         one.get(10,TimeUnit.SECONDS); two.get(10,TimeUnit.SECONDS); pool.shutdown();
         waitFor(() -> conversation(a,id).optBoolean("peer_verified") && conversation(b,id).optBoolean("peer_verified"),"confirmação simultânea não concluída");
         TorBackend.barrier=null;
+        TorBackend.loseCondition=(packet) -> { try {
+            JSONArray messages=conversation(a,id).getJSONArray("messages");
+            return messages.length()>0 && !messages.getJSONObject(0).optString("cipher").isEmpty() &&
+                messages.getJSONObject(0).optString("cipher").equals(packet.optString("payload")) &&
+                conversation(b,id).getJSONArray("messages").length()>0;
+        } catch(Exception e) { return false; } };
         TorBackend.loseNextReply=true;
         a.call("send_message",request(id).put("text","mensagem sintética"));
         check(TorBackend.loss.await(20,TimeUnit.SECONDS),"recibo não interceptado");
+        TorBackend.loseCondition=null;
         check(conversation(b,id).getJSONArray("messages").length()==1,"mensagem recebida não persistida");
         // Simulate a receiver process restart after receipt loss.
         TorBackend.closeContext(cb);

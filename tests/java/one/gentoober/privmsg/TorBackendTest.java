@@ -37,7 +37,7 @@ public final class TorBackendTest {
             try { TorBackend.sendToSocks(invalid,new byte[]{1}, 1); throw new AssertionError("destination accepted"); }
             catch(IOException expected) {}
         }
-        try { TorBackend.sendToSocks(host,new byte[256*1024+1],1); throw new AssertionError("oversize accepted"); }
+        try { TorBackend.sendToSocks(host,new byte[1024*1024+1],1); throw new AssertionError("oversize accepted"); }
         catch(IOException expected) {}
         System.out.println("SOCKS ATYP=3, loopback, limites: OK");
     }

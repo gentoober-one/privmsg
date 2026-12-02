@@ -42,6 +42,17 @@ public final class DevicePeer {
                         System.out.flush();
                         continue;
                     }
+                    if (action.equals("release_and_drop_message")) {
+                        synchronized (TorBackend.gate) {
+                            TorBackend.dropPayload = "__next_message__";
+                            TorBackend.dropNext.set(true);
+                            TorBackend.holdNetwork = false;
+                            TorBackend.gate.notifyAll();
+                        }
+                        System.out.println(new JSONObject().put("ok", true).toString());
+                        System.out.flush();
+                        continue;
+                    }
                     if (action.equals("drop_status")) {
                         System.out.println(new JSONObject().put("ok", true).put("lost", TorBackend.lost.getCount() == 0).toString());
                         System.out.flush();
@@ -50,7 +61,7 @@ public final class DevicePeer {
                     if (!name.matches("[a-z0-9]{1,16}")) throw new IllegalArgumentException();
                     if (!(action.equals("status") || action.equals("create_profile") || action.equals("create_invite") ||
                             action.equals("accept_invite") || action.equals("get_conversation") || action.equals("confirm_fingerprints") ||
-                            action.equals("send_message") || action.equals("block") || action.equals("end"))) throw new IllegalArgumentException();
+                            action.equals("send_message") || action.equals("send_attachment") || action.equals("save_attachment") || action.equals("delete_attachment") || action.equals("block") || action.equals("end"))) throw new IllegalArgumentException();
                     AndroidBackend peer = peers.get(name);
                     if (peer == null) {
                         peer = new AndroidBackend(new Context(new File(root, name)));

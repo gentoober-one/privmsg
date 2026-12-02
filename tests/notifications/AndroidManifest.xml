@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="one.gentoober.privmsg.notificationprobe" android:versionCode="1" android:versionName="test-only">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <application android:debuggable="true" android:allowBackup="false" android:label="Privmsg sonda de notificações">
+        <activity android:name="one.gentoober.privmsg.MainActivity" android:exported="false" />
+        <service android:name="one.gentoober.privmsg.ConnectionService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Test of foreground private messaging connection" />
+        </service>
+    </application>
+    <instrumentation android:name="one.gentoober.privmsg.UiProbe" android:targetPackage="one.gentoober.privmsg.notificationprobe" android:functionalTest="true" android:label="Privmsg teste de interface" />
+    <instrumentation android:name="one.gentoober.privmsg.NotificationProbe" android:targetPackage="one.gentoober.privmsg.notificationprobe" android:functionalTest="true" android:label="Privmsg sonda isolada" />
+</manifest>

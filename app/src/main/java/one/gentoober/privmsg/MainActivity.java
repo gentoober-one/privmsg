@@ -1,15 +1,23 @@
 package one.gentoober.privmsg;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationManager;
 import android.app.AlertDialog;
 import android.app.ProgressDialog;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.WindowManager;
@@ -28,16 +36,20 @@ public final class MainActivity extends Activity {
     private static final int BG = Color.rgb(14, 20, 32);
     private static final int FG = Color.rgb(239, 244, 252);
     private static final int MUTED = Color.rgb(188, 202, 222);
+    private static final int SENT = Color.rgb(36, 77, 105);
+    private static final int RECEIVED = Color.rgb(54, 46, 83);
+    private static final int NOTIFICATION_PERMISSION = 41;
+    private static final int PICK_ATTACHMENT = 42, SAVE_ATTACHMENT = 43;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private PrivmsgBackend backend;
     private LinearLayout root, messages;
     private TextView stateLabel;
-    private Button sendButton, verifyButton;
+    private Button sendButton, verifyButton, attachButton;
     private EditText composer;
-    private String conversation;
+    private String conversation, pendingRelation, pendingAttachment;
     private JSONObject currentConversation;
-    private boolean destroyed, inFlightPoll;
+    private boolean destroyed, inFlightPoll, enableAfterPermission;
     private ProgressDialog progress;
 
     private interface Result { void accept(JSONObject value); }
@@ -97,9 +109,15 @@ public final class MainActivity extends Activity {
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
+        if (state != null) { pendingRelation = state.getString("pendingRelation"); pendingAttachment = state.getString("pendingAttachment"); }
         backend = BackendProvider.create(getApplicationContext());
         showLoading();
         loadHome();
+    }
+    @Override public void onSaveInstanceState(Bundle state) {
+        state.putString("pendingRelation", pendingRelation);
+        state.putString("pendingAttachment", pendingAttachment);
+        super.onSaveInstanceState(state);
     }
     @Override public void onResume() { super.onResume(); main.removeCallbacks(poll); main.postDelayed(poll, 5000); }
     @Override public void onPause() { main.removeCallbacks(poll); super.onPause(); }
@@ -144,7 +162,14 @@ public final class MainActivity extends Activity {
             button("Criar perfil", () -> call("create_profile", new JSONObject(), value -> { if (value != null) loadHome(); }, false));
             return;
         }
-        frame("Conversas", "Um contato por vez. Mantenha o aplicativo aberto para enviar e receber mensagens.");
+        frame("Conversas", "Mantenha o aplicativo ativo para enviar e receber mensagens.");
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager != null && !manager.areNotificationsEnabled()) button("Ativar notificações", this::requestNotifications);
+        if (ConnectionService.isEnabled()) {
+            button("Desativar conexão em segundo plano", () -> {
+                ConnectionService.disable(this); loadHome();
+            });
+        } else button("Ativar conexão em segundo plano", this::requestBackgroundConnection);
         button("Criar convite", this::createInvite);
         button("Aceitar convite", this::acceptInvite);
         TextView label = text("Seus contatos", 17, FG, true); label.setPadding(0, dp(18), 0, dp(8)); root.addView(label);
@@ -209,6 +234,8 @@ public final class MainActivity extends Activity {
             }, false);
         });
         sendButton.setEnabled(false);
+        attachButton = button("Enviar arquivo, áudio ou vídeo", this::pickAttachment);
+        attachButton.setEnabled(false);
         button("Atualizar", this::refreshConversation);
         button("Bloquear contato", () -> confirmRelationAction("Bloquear contato?", "Mensagens desta relação deixarão de ser aceitas.", "block"));
         button("Encerrar relação", () -> confirmRelationAction("Encerrar relação?", "A relação será removida deste aparelho. Para voltar a conversar, crie outro convite e compare as novas chaves.", "end"));
@@ -225,6 +252,124 @@ public final class MainActivity extends Activity {
         final String id = conversation; if (id == null) return;
         call("get_conversation", args("relation", id), value -> { if (value != null && id.equals(conversation)) updateConversation(value); }, false);
     }
+    private String safeName(String name) {
+        if (name == null) return "arquivo";
+        name = name.replaceAll("[\\/\\\\\\p{Cntrl}]", "_").trim();
+        if (name.length() > 120) name = name.substring(0, 120);
+        return name.isEmpty() || name.equals(".") || name.equals("..") ? "arquivo" : name;
+    }
+    private String safeMime(String mime) {
+        return mime != null && mime.matches("[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+") && mime.length() <= 100 ? mime : "application/octet-stream";
+    }
+    private String formatSize(long size) {
+        if (size < 1024) return Math.max(0, size) + " B";
+        if (size < 1024 * 1024) return (size / 1024) + " KiB";
+        return String.format(java.util.Locale.ROOT, "%.1f MiB", size / 1048576.0);
+    }
+    private void pickAttachment() {
+        if (conversation == null) return;
+        new AlertDialog.Builder(this).setTitle("Enviar arquivo")
+            .setMessage("Escolha um arquivo, áudio ou vídeo de até 50 MiB. Para enviar e receber arquivos, as duas pessoas precisam usar a versão atualizada do Privmsg. A transferência pelo Tor pode demorar e exige os dois aplicativos conectados.")
+            .setNegativeButton("Cancelar", null).setPositiveButton("Escolher", (d, w) -> {
+                pendingRelation = conversation; pendingAttachment = null;
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                try { startActivityForResult(pick, PICK_ATTACHMENT); }
+                catch (RuntimeException e) { alert("Seletor indisponível", "Não foi possível escolher um arquivo neste aparelho."); }
+            }).show();
+    }
+    private void saveAttachment(String id, String name, String mime) {
+        if (conversation == null) return;
+        pendingRelation = conversation; pendingAttachment = id;
+        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime);
+        save.putExtra(Intent.EXTRA_TITLE, name);
+        try { startActivityForResult(save, SAVE_ATTACHMENT); }
+        catch (RuntimeException e) { alert("Destino indisponível", "Não foi possível escolher onde salvar o arquivo."); }
+    }
+    private void deleteAttachment(String id, boolean pending) {
+        final String relation = conversation;
+        if (relation == null) return;
+        new AlertDialog.Builder(this).setTitle(pending ? "Cancelar envio do arquivo?" : "Excluir arquivo deste aparelho?")
+            .setMessage(pending ? "O arquivo será removido da fila e deste aplicativo. Se a transferência já estiver em andamento, o contato ainda poderá recebê-lo." : "A cópia guardada neste aparelho será removida para liberar espaço. Isso não apaga a cópia do contato nem arquivos que você salvou fora do Privmsg.")
+            .setNegativeButton("Voltar", null).setPositiveButton(pending ? "Cancelar envio" : "Excluir", (d, w) -> {
+                JSONObject input = args("relation", relation);
+                try { input.put("id", id); } catch (Exception ignored) { return; }
+                call("delete_attachment", input, value -> { if (value != null && relation.equals(conversation)) refreshConversation(); }, false);
+            }).show();
+    }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_ATTACHMENT && request != SAVE_ATTACHMENT) return;
+        final String relation = pendingRelation, attachment = pendingAttachment;
+        pendingRelation = null; pendingAttachment = null;
+        if (result != RESULT_OK || data == null || data.getData() == null || relation == null) return;
+        final Uri uri = data.getData();
+        if (!"content".equals(uri.getScheme())) { alert("Arquivo inválido", "Escolha um arquivo pelo seletor do Android."); return; }
+        if (request == SAVE_ATTACHMENT) {
+            if (attachment == null) return;
+            JSONObject input = args("relation", relation);
+            try { input.put("id", attachment).put("uri", uri.toString()); } catch (Exception ignored) { return; }
+            call("save_attachment", input, value -> { if (value != null) alert("Arquivo salvo", "O arquivo foi salvo no local escolhido."); }, false);
+            return;
+        }
+        worker.execute(() -> {
+            String name = "arquivo", mime = "application/octet-stream";
+            try {
+                String type = getContentResolver().getType(uri); if (type != null) mime = safeMime(type);
+                try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) name = safeName(cursor.getString(0));
+                }
+            } catch (RuntimeException ignored) { }
+            final String fileName = name, fileMime = mime;
+            main.post(() -> {
+                if (destroyed) return;
+                JSONObject input = args("relation", relation);
+                try { input.put("name", fileName).put("mime", fileMime).put("uri", uri.toString()); } catch (Exception ignored) { return; }
+                call("send_attachment", input, value -> { if (value != null && relation.equals(conversation)) refreshConversation(); }, false);
+            });
+        });
+    }
+    private void requestBackgroundConnection() {
+        new AlertDialog.Builder(this).setTitle("Conexão em segundo plano")
+            .setMessage("O Privmsg manterá uma notificação persistente para tentar receber mensagens enquanto o aplicativo estiver em segundo plano. Isso consome bateria; o Tor e o sistema podem interromper a conexão.")
+            .setNegativeButton("Cancelar", null).setPositiveButton("Ativar", (d, w) -> {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    enableAfterPermission = true;
+                    requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION);
+                } else startBackgroundConnection();
+            }).show();
+    }
+    private void startBackgroundConnection() {
+        try { ConnectionService.enable(this); loadHome(); }
+        catch (RuntimeException e) { alert("Conexão indisponível", "Não foi possível iniciar a conexão em segundo plano. Abra o aplicativo para tentar novamente."); }
+    }
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != NOTIFICATION_PERMISSION) return;
+        boolean enable = enableAfterPermission;
+        enableAfterPermission = false;
+        if (enable && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startBackgroundConnection();
+        else if (enable) alert("Notificações desativadas", "Para ativar a conexão em segundo plano, permita as notificações nas configurações do aplicativo.");
+        else if (conversation == null) loadHome();
+    }
+    private void requestNotifications() {
+        new AlertDialog.Builder(this).setTitle("Notificações de mensagens")
+            .setMessage("O aviso mostra apenas que chegou uma mensagem, sem nome nem conteúdo. O recebimento depende de o aplicativo estar ativo e conectado ao Tor.")
+            .setNegativeButton("Agora não", null).setPositiveButton("Continuar", (d, w) -> {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION);
+                } else {
+                    Intent settings = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    settings.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                    startActivity(settings);
+                }
+            }).show();
+    }
+    private GradientDrawable bubble(boolean sent) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(sent ? SENT : RECEIVED);
+        background.setCornerRadius(dp(14));
+        return background;
+    }
     private void updateConversation(JSONObject value) {
         currentConversation = value;
         boolean confirmed = value.optBoolean("local_verified", false) && value.optBoolean("peer_verified", false);
@@ -234,17 +379,46 @@ public final class MainActivity extends Activity {
                 ? "Chave alterada. Encerre a relação e crie um novo convite para comparar as novas fingerprints."
                 : displayState(state));
         sendButton.setEnabled(confirmed);
+        attachButton.setEnabled(confirmed);
         verifyButton.setEnabled(!state.equals("blocked") && !state.equals("key_changed") && !value.optBoolean("local_verified", false));
         messages.removeAllViews();
         JSONArray list = value.optJSONArray("messages");
         if (list != null) for (int i = 0; i < list.length(); i++) {
             JSONObject item = list.optJSONObject(i); if (item == null) continue;
             boolean sent = "out".equals(item.optString("direction"));
-            TextView line = text((sent ? "Você" : value.optString("alias", "Contato")) + ": " + item.optString("text", ""), 16, FG, false);
-            line.setPadding(dp(8), dp(14), dp(8), dp(2)); messages.addView(line);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(sent ? Gravity.END : Gravity.START);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+            rowParams.setMargins(0, dp(5), 0, dp(5));
+            messages.addView(row, rowParams);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(9), dp(12), dp(9));
+            card.setBackground(bubble(sent));
+            LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-2, -2);
+            if (sent) cardParams.setMargins(dp(28), 0, 0, 0); else cardParams.setMargins(0, 0, dp(28), 0);
+            row.addView(card, cardParams);
+            card.addView(text(sent ? "Você" : value.optString("alias", "Contato"), 12, MUTED, true));
+            boolean attachment = "attachment".equals(item.optString("type"));
+            String content = attachment ? "Arquivo: " + safeName(item.optString("name", "arquivo")) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
+            TextView line = text(content, 16, FG, false);
+            line.setPadding(0, dp(4), 0, 0); card.addView(line);
+            if (attachment && !item.optString("id").isEmpty()) {
+                final String attachmentId = item.optString("id");
+                final String attachmentName = safeName(item.optString("name", "arquivo"));
+                final String attachmentMime = safeMime(item.optString("mime", "application/octet-stream"));
+                Button save = new Button(this); save.setAllCaps(false); save.setText("Salvar arquivo");
+                save.setOnClickListener(v -> saveAttachment(attachmentId, attachmentName, attachmentMime));
+                card.addView(save);
+                String deliveryState = item.optString("delivery", "waiting");
+                boolean pending = sent && deliveryState.equals("queued");
+                Button remove = new Button(this); remove.setAllCaps(false); remove.setText(pending ? "Cancelar envio" : "Excluir arquivo");
+                remove.setOnClickListener(v -> deleteAttachment(attachmentId, pending));
+                card.addView(remove);
+            }
             if (sent) {
                 TextView delivery = text(displayState(item.optString("delivery", "waiting")), 12, MUTED, false);
-                delivery.setGravity(Gravity.END); messages.addView(delivery);
+                delivery.setPadding(0, dp(4), 0, 0); delivery.setGravity(Gravity.END); card.addView(delivery);
             }
         }
     }

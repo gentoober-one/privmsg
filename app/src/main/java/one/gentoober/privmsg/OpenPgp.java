@@ -16,7 +16,7 @@ import java.util.Set;
 
 /** Envelope OpenPGP; nunca retorna plaintext antes de validar assinatura e contexto. */
 public final class OpenPgp {
-    private static final int MAX_KEY = 65536, MAX_MESSAGE = 16384, MAX_CIPHER = 131072;
+    private static final int MAX_KEY = 65536, MAX_MESSAGE = 400 * 1024, MAX_CIPHER = 512 * 1024;
     private final GpgEngine engine;
     public OpenPgp(GpgEngine engine) { if (engine == null) throw new IllegalArgumentException(); this.engine = engine; }
     private static IOException failure() { return new IOException("Operação OpenPGP recusada"); }
@@ -147,7 +147,7 @@ public final class OpenPgp {
     public byte[] seal(JSONObject payload, String sender, String recipient) throws IOException {
         validate(payload, sender, recipient, payload == null ? null : payload.optString("conversation", null), payload == null ? null : new HashSet<>(Arrays.asList(payload.optString("type", ""))));
         byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
-        if (data.length > MAX_MESSAGE) throw failure();
+        if (data.length > MAX_MESSAGE || (!"attachment_part".equals(payload.optString("type")) && data.length > 16384)) throw failure();
         usable(sender); usable(recipient);
         return run(data, MAX_CIPHER, "--trust-model", "always", "--local-user", sender, "--recipient", recipient, "--sign", "--encrypt").stdout;
     }
@@ -160,6 +160,7 @@ public final class OpenPgp {
             String raw = decodeUtf8(r.stdout);
             validateJson(raw);
             JSONObject payload = new JSONObject(raw);
+            if (!"attachment_part".equals(payload.optString("type")) && r.stdout.length > 16384) throw failure();
             validate(payload, expectedSender, expectedRecipient, conversation, allowedTypes);
             return payload;
         } catch (IOException e) { throw e; }

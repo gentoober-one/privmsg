@@ -36,7 +36,7 @@ public class TorBackend {
         if(!onion.matches("[a-z2-7]{55}d\\.onion")) throw new IOException("bad onion");
     }
     private void handle(Socket s) { try(Socket socket=s){socket.setSoTimeout(20000);DataInputStream in=new DataInputStream(socket.getInputStream());int n=in.readInt();if(n<1||n>262144)throw new IOException();byte[] body=new byte[n];in.readFully(body);byte[] reply=receiver.receive(body);DataOutputStream out=new DataOutputStream(socket.getOutputStream());out.writeInt(reply.length);out.write(reply);out.flush();}catch(Exception ignored){} }
-    public String getOnion(){return onion;}
+    public String getOnion() throws java.io.IOException { if (onion == null) throw new java.io.IOException("offline"); return onion; }
     public byte[] send(String host,byte[] payload) throws Exception {
         if(!host.matches("[a-z2-7]{55}d\\.onion")||payload.length==0||payload.length>262144)throw new IOException("invalid");
         try(Socket socket=new Socket()) {

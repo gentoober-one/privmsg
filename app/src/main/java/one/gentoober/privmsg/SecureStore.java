@@ -44,6 +44,12 @@ public final class SecureStore {
         key = existing;
     }
 
+    AttachmentStore attachmentStore(Context context) throws Exception {
+        return new AttachmentStore(new File(context.getFilesDir(), "attachments"), key);
+    }
+
+    void sync() throws Exception { DirectorySync.sync(file.getBaseFile().getParentFile()); }
+
     private boolean hasStateFiles() {
         String path = file.getBaseFile().getAbsolutePath();
         return file.getBaseFile().exists() || new File(path + ".bak").exists() || new File(path + ".new").exists();
@@ -93,6 +99,8 @@ public final class SecureStore {
             out.write(encrypted);
             out.getFD().sync();
             file.finishWrite(out);
+            out = null;
+            DirectorySync.sync(file.getBaseFile().getParentFile());
         } catch (Exception error) {
             if (out != null) file.failWrite(out);
             throw error;

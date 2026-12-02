@@ -29,12 +29,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Onion-only framing. Caller must authenticate ciphertext and persist before acknowledging.
  * start() and send() block and must never run on Android's main thread.
- * Only one backend may run per process, and only while its owner keeps it bound. */
+ * One Tor process is shared; every relation has its own onion and local listener. */
 public final class TorBackend implements AutoCloseable {
     public interface Handler { byte[] receive(byte[] request) throws Exception; }
-    private static final int MAX_FRAME = 256 * 1024;
+    private static final int MAX_FRAME = 1024 * 1024;
     private static final int TIMEOUT = 20_000;
     private static final AtomicBoolean ACTIVE = new AtomicBoolean(false);
+    private static final Object NETWORK_LOCK = new Object();
+    private static final Semaphore GLOBAL_SLOTS = new Semaphore(16);
+    private static final java.util.LinkedHashMap<String, TorBackend> RELATIONS = new java.util.LinkedHashMap<>();
     // TorService 0.4.9.17.1 reports OFF before its native Tor thread exits.
     // Capture and join that pinned implementation's thread before deleting onion keys.
     private static final Object STOP_LOCK = new Object();
@@ -73,14 +76,18 @@ public final class TorBackend implements AutoCloseable {
 
     /** Starts local listener and Tor; waits for bootstrap, SOCKS, and onion hostname. */
     public void start() throws IOException, InterruptedException {
-        synchronized (this) {
-            if (closed || !ACTIVE.compareAndSet(false, true)) throw new IOException("Já existe uma relação ativa");
-            claimed = true;
-            starting = true;
-        }
+        synchronized (NETWORK_LOCK) { startLocked(); }
+    }
+    private void startLocked() throws IOException, InterruptedException {
+        if (closed || RELATIONS.containsKey(relation)) throw new IOException("Relação já ativa ou encerrada");
+        boolean first = RELATIONS.isEmpty();
+        if (first && !ACTIVE.compareAndSet(false, true)) throw new IOException("Tor está encerrando");
+        claimed = true;
+        starting = true;
+        RELATIONS.put(relation, this);
         boolean complete = false;
         try {
-            awaitStopped();
+            if (first) awaitStopped();
             ServerSocket newListener = new ServerSocket();
             synchronized (this) {
                 if (closed) { newListener.close(); throw new IOException("Conexão encerrada"); }
@@ -89,14 +96,16 @@ public final class TorBackend implements AutoCloseable {
             newListener.bind(new InetSocketAddress(InetAddress.getByAddress(LOOPBACK), 0), 8);
             final File hidden = context.getDir("onion-" + relation, Context.MODE_PRIVATE);
             secureHiddenDirectory(hidden);
-            // The official TorService reads this file when it starts. HTTP proxy is disabled.
-            final File torrc = TorService.getTorrc(context);
-            final String config = "SocksPort 127.0.0.1:auto\nHTTPTunnelPort 0\nAvoidDiskWrites 1\n" +
-                    "HiddenServiceDir " + hidden.getAbsolutePath() + "\nHiddenServiceVersion 3\n" +
-                    "HiddenServicePort 80 127.0.0.1:" + listener.getLocalPort() + "\n";
-            try (FileOutputStream out = new FileOutputStream(torrc, false)) {
-                out.write(config.getBytes(StandardCharsets.UTF_8));
-                out.getFD().sync();
+            // Configure the first relation before the shared Tor service starts.
+            if (first) {
+                final File torrc = TorService.getTorrc(context);
+                final String config = "SocksPort 127.0.0.1:auto\nHTTPTunnelPort 0\nAvoidDiskWrites 1\n" +
+                        "HiddenServiceDir " + hidden.getAbsolutePath() + "\nHiddenServiceVersion 3\n" +
+                        "HiddenServicePort 80 127.0.0.1:" + listener.getLocalPort() + "\n";
+                try (FileOutputStream out = new FileOutputStream(torrc, false)) {
+                    out.write(config.getBytes(StandardCharsets.UTF_8));
+                    out.getFD().sync();
+                }
             }
             synchronized (this) {
                 if (closed) throw new IOException("Conexão encerrada");
@@ -104,6 +113,11 @@ public final class TorBackend implements AutoCloseable {
             }
             if (!bound || !boundLatch.await(15, TimeUnit.SECONDS)) throw new IOException("Não foi possível iniciar Tor");
             final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(3);
+            if (!first) {
+                while (!closed && service != null && service.getTorControlConnection() == null && System.nanoTime() < deadline)
+                    Thread.sleep(250);
+                applyRelations(service);
+            }
             final File hostname = new File(hidden, "hostname");
             while (!closed && System.nanoTime() < deadline) {
                 TorService current = service;
@@ -134,7 +148,7 @@ public final class TorBackend implements AutoCloseable {
             if (!complete) close();
             synchronized (this) {
                 starting = false;
-                if (closed && claimed) { claimed = false; ACTIVE.set(false); }
+                if (closed && claimed) { claimed = false; if (RELATIONS.isEmpty()) ACTIVE.set(false); }
             }
         }
     }
@@ -213,11 +227,19 @@ public final class TorBackend implements AutoCloseable {
         if (size <= 0 || size > MAX_FRAME) throw new IOException("Quadro inválido");
         byte[] data = new byte[size]; in.readFully(data); return data;
     }
+    // Both limits are nonblocking; every successful acquisition must be released.
+    boolean tryAcquireSlot() {
+        if (!slots.tryAcquire()) return false;
+        if (GLOBAL_SLOTS.tryAcquire()) return true;
+        slots.release();
+        return false;
+    }
+    void releaseSlot() { GLOBAL_SLOTS.release(); slots.release(); }
     private void serve() {
         while (!closed) {
             try {
                 final Socket socket = listener.accept();
-                if (!slots.tryAcquire()) { socket.close(); continue; }
+                if (!tryAcquireSlot()) { socket.close(); continue; }
                 Thread worker = new Thread(new Runnable() { @Override public void run() {
                     try (Socket s = socket) {
                         s.setSoTimeout(TIMEOUT);
@@ -226,9 +248,14 @@ public final class TorBackend implements AutoCloseable {
                         writeFrame(new DataOutputStream(s.getOutputStream()), reply);
                     } catch (Exception ignored) {
                         // No untrusted input, plaintext or exception details in logs.
-                    } finally { slots.release(); }
+                    } finally { releaseSlot(); }
                 } }, "privmsg-onion-connection");
-                worker.setDaemon(true); worker.start();
+                try { worker.setDaemon(true); worker.start(); }
+                catch (RuntimeException | Error failure) {
+                    try { socket.close(); } catch (IOException ignored) { }
+                    releaseSlot();
+                    throw failure;
+                }
             } catch (IOException ignored) { if (!closed) close(); break; }
         }
     }
@@ -280,15 +307,39 @@ public final class TorBackend implements AutoCloseable {
         }
         if (file.exists() && !file.delete()) throw new IOException("Falha ao apagar a relação");
     }
-    @Override public synchronized void close() {
-        if (closed) return;
-        closed = true;
-        onion = null;
-        socksPort = 0;
-        if (listener != null) try { listener.close(); } catch (IOException ignored) { }
-        if (bound) rememberStoppingThread(service);
-        if (bound) { try { context.unbindService(connection); } catch (IllegalArgumentException ignored) { } bound = false; }
-        service = null;
-        if (claimed && !starting) { claimed = false; ACTIVE.set(false); }
+    // Tor's SETCONF replaces all hidden-service declarations atomically. Keep
+    // the values ordered, because each port belongs to the preceding directory.
+    private static void applyRelations(TorService tor) throws IOException {
+        if (tor == null || tor.getTorControlConnection() == null) throw new IOException("Controle Tor indisponível");
+        java.util.ArrayList<String> lines = new java.util.ArrayList<>();
+        for (TorBackend backend : RELATIONS.values()) {
+            File dir = backend.context.getDir("onion-" + backend.relation, Context.MODE_PRIVATE);
+            // The control library accepts "key value" and performs the quoting.
+            lines.add("HiddenServiceDir " + dir.getAbsolutePath());
+            lines.add("HiddenServiceVersion 3");
+            lines.add("HiddenServicePort 80 127.0.0.1:" + backend.listener.getLocalPort());
+        }
+        if (!lines.isEmpty()) tor.getTorControlConnection().setConf(lines);
+    }
+    @Override public void close() {
+        synchronized (NETWORK_LOCK) {
+            if (closed) return;
+            closed = true;
+            onion = null;
+            socksPort = 0;
+            if (listener != null) try { listener.close(); } catch (IOException ignored) { }
+            RELATIONS.remove(relation, this);
+            if (bound && !RELATIONS.isEmpty()) {
+                try { applyRelations(service); }
+                catch (IOException ignored) {
+                    // The local listener is already closed. Do not delete onion keys
+                    // until the entire Tor process has stopped (deleteRelation).
+                }
+            }
+            if (bound && RELATIONS.isEmpty()) rememberStoppingThread(service);
+            if (bound) { try { context.unbindService(connection); } catch (IllegalArgumentException ignored) { } bound = false; }
+            service = null;
+            if (claimed && !starting) { claimed = false; if (RELATIONS.isEmpty()) ACTIVE.set(false); }
+        }
     }
 }

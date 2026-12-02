@@ -12,7 +12,7 @@ ADB=${ADB:-/tmp/privmsg-android-sdk/platform-tools/adb}
 WORK=$(mktemp -d /tmp/privmsg-store-probe-XXXXXXXX)
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 mkdir -p "$WORK/classes" "$WORK/dex" dist
-java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/classes" app/src/main/java/one/gentoober/privmsg/SecureStore.java tests/device/store/StoreProbe.java
+java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/classes" app/src/main/java/one/gentoober/privmsg/SecureStore.java app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/DirectorySync.java tests/device/store/StoreProbe.java
 (cd "$WORK/classes" && zip -qr "$WORK/classes.jar" .)
 java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/classes.jar"
 "$TOOLS/aapt" package -f -M tests/device/store/AndroidManifest.xml -I "$SDK" -F "$WORK/unsigned.apk"

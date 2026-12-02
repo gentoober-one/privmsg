@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="one.gentoober.privmsg.migrationprobe" android:versionCode="2" android:versionName="current-test">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <application android:allowBackup="false" android:label="Privmsg migration test"><activity android:name="one.gentoober.privmsg.MigrationProbe" android:exported="true" /></application>
+</manifest>

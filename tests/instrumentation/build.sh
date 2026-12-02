@@ -17,10 +17,11 @@ unzip -p "$CACHE/tor.aar" classes.jar > "$WORK/tor.jar"
 unzip -p "$CACHE/localbroadcast.aar" classes.jar > "$WORK/localbroadcast.jar"
 unzip -p "$CACHE/tor.aar" jni/arm64-v8a/libtor.so > "$WORK/lib/arm64-v8a/libtor.so"
 java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$WORK/tor.jar:$WORK/localbroadcast.jar" -d "$WORK/classes" \
- app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java \
+ app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java tests/common/src/one/gentoober/privmsg/MessageNotifications.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java \
  app/src/main/java/one/gentoober/privmsg/OpenPgp.java app/src/main/java/one/gentoober/privmsg/GpgEngine.java \
  app/src/main/java/one/gentoober/privmsg/SecureStore.java app/src/main/java/one/gentoober/privmsg/TorBackend.java \
- tests/instrumentation/src/one/gentoober/privmsg/InstrumentProbe.java
+ app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/DirectorySync.java app/src/main/java/one/gentoober/privmsg/SocketFailureClassifier.java \
+ tests/instrumentation/src/one/gentoober/privmsg/InstrumentProbe.java tests/instrumentation/src/one/gentoober/privmsg/FixtureProvider.java
 (cd "$WORK/classes" && zip -qr "$WORK/classes.jar" .)
 java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/classes.jar" "$WORK/tor.jar" "$WORK/localbroadcast.jar"
 "$TOOLS/aapt" package -f -M tests/instrumentation/AndroidManifest.xml -I "$SDK" -A app/src/main/assets -F "$WORK/unsigned.apk"

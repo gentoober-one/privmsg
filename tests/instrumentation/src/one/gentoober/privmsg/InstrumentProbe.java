@@ -20,7 +20,7 @@ import java.util.Set;
  * All requests must contain an ephemeral secret; NEVER enable in the real app.
  * Only synthetic identities and messages may enter this bridge. */
 public final class InstrumentProbe extends Instrumentation {
-    private static final String EXPECTED_PACKAGE = "one.gentoober.privmsg.instrumentprobe";
+    private static final String EXPECTED_PACKAGE = "one.gentoober.probe";
     private static final int MAX_FRAME = 256 * 1024;
     private String token;
     @Override public void onCreate(Bundle args) {
@@ -39,7 +39,7 @@ public final class InstrumentProbe extends Instrumentation {
             if (!EXPECTED_PACKAGE.equals(context.getPackageName()) || !EXPECTED_PACKAGE.equals(getContext().getPackageName()))
                 throw new SecurityException("test package mismatch");
             final AndroidBackend backend = new AndroidBackend(context);
-            final Set<String> allowed = new HashSet<>(Arrays.asList("status", "create_profile", "create_invite", "accept_invite", "get_conversation", "confirm_fingerprints", "send_message", "block", "end"));
+            final Set<String> allowed = new HashSet<>(Arrays.asList("status", "create_profile", "create_invite", "accept_invite", "get_conversation", "confirm_fingerprints", "send_message", "send_attachment", "save_attachment", "delete_attachment", "block", "end"));
             try (LocalServerSocket listener = new LocalServerSocket("privmsg-instrument-" + token)) {
                 Bundle status = new Bundle(); status.putString("result", "READY"); sendStatus(1, status);
                 boolean running = true;
@@ -56,10 +56,26 @@ public final class InstrumentProbe extends Instrumentation {
                         String action = request.optString("action", "");
                         JSONObject response;
                         if ("quit".equals(action)) { response = new JSONObject().put("ok", true); running = false; }
+                        else if ("fixture_status".equals(action)) response = new JSONObject().put("ok", true).put("video", FixtureProvider.videoResult());
                         else if (!allowed.contains(action)) response = new JSONObject().put("ok", false).put("error", "ação recusada");
                         else {
-                            try { response = backend.call(action, request.optJSONObject("args") == null ? new JSONObject() : request.getJSONObject("args")); }
-                            catch (Exception e) { response = new JSONObject().put("ok", false).put("error", e.getClass().getSimpleName()); }
+                            try {
+                                JSONObject values = request.optJSONObject("args") == null ? new JSONObject() : request.getJSONObject("args");
+                                String base = "content://one.gentoober.probe.files/";
+                                if ("send_attachment".equals(action) && !(base + "audio").equals(values.optString("uri")) ||
+                                    "save_attachment".equals(action) && !(base + "video").equals(values.optString("uri"))) throw new SecurityException();
+                                response = backend.call(action, values);
+                            } catch (Exception e) {
+                                response = new JSONObject().put("ok", false).put("error", e.getClass().getSimpleName());
+                                StringBuilder where = new StringBuilder();
+                                for (StackTraceElement frame : e.getStackTrace()) if (frame.getClassName().startsWith("one.gentoober.privmsg.")) {
+                                    if (where.length() > 0) where.append("/");
+                                    where.append(frame.getClassName().substring("one.gentoober.privmsg.".length())).append(":").append(frame.getLineNumber());
+                                    if (where.length() > 160) break;
+                                }
+                                response.put("where", where.toString());
+                                Throwable cause=e.getCause(); if(cause!=null) response.put("cause",cause.getClass().getSimpleName());
+                            }
                         }
                         byte[] body = response.toString().getBytes(StandardCharsets.UTF_8);
                         if (body.length > MAX_FRAME) throw new EOFException();

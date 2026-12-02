@@ -38,10 +38,10 @@ public class TorBackend {
         onion=Files.readString(hostname.toPath(),StandardCharsets.US_ASCII).trim();
         if(!onion.matches("[a-z2-7]{55}d\\.onion")) throw new IOException("bad onion");
     }
-    private void handle(Socket s) { try(Socket socket=s){socket.setSoTimeout(20000);DataInputStream in=new DataInputStream(socket.getInputStream());int n=in.readInt();if(n<1||n>262144)throw new IOException();byte[] body=new byte[n];in.readFully(body);byte[] reply=receiver.receive(body);DataOutputStream out=new DataOutputStream(socket.getOutputStream());out.writeInt(reply.length);out.write(reply);out.flush();}catch(Exception ignored){} }
-    public String getOnion(){return onion;}
+    private void handle(Socket s) { try(Socket socket=s){socket.setSoTimeout(20000);DataInputStream in=new DataInputStream(socket.getInputStream());int n=in.readInt();if(n<1||n>1024*1024)throw new IOException();byte[] body=new byte[n];in.readFully(body);byte[] reply=receiver.receive(body);DataOutputStream out=new DataOutputStream(socket.getOutputStream());out.writeInt(reply.length);out.write(reply);out.flush();}catch(Exception ignored){} }
+    public String getOnion() throws java.io.IOException { if (onion == null) throw new java.io.IOException("offline"); return onion; }
     public byte[] send(String host,byte[] payload) throws Exception {
-        if(!host.matches("[a-z2-7]{55}d\\.onion")||payload.length==0||payload.length>262144)throw new IOException("invalid");
+        if(!host.matches("[a-z2-7]{55}d\\.onion")||payload.length==0||payload.length>1024*1024)throw new IOException("invalid");
         synchronized (gate) {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
             while (holdNetwork && System.nanoTime() < deadline) {
@@ -56,11 +56,13 @@ public class TorBackend {
             byte[] address=host.getBytes(StandardCharsets.US_ASCII);out.write(new byte[]{5,1,0,3,(byte)address.length});out.write(address);out.writeShort(80);out.flush();
             if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=0||in.readUnsignedByte()!=0)throw new IOException("onion unavailable");
             int atyp=in.readUnsignedByte();int n=atyp==1?4:atyp==4?16:atyp==3?in.readUnsignedByte():-1;if(n<0)throw new IOException("socks response");byte[] skip=new byte[n];in.readFully(skip);in.readUnsignedShort();
-            out.writeInt(payload.length);out.write(payload);out.flush();int len=in.readInt();if(len<1||len>262144)throw new IOException("frame");byte[] answer=new byte[len];in.readFully(answer);
+            out.writeInt(payload.length);out.write(payload);out.flush();int len=in.readInt();if(len<1||len>1024*1024)throw new IOException("frame");byte[] answer=new byte[len];in.readFully(answer);
             boolean target = false;
             if (dropPayload != null) {
-                try { target = dropPayload.equals(new org.json.JSONObject(new String(payload, StandardCharsets.UTF_8)).optString("payload")); }
-                catch (Exception ignored) { }
+                try {
+                    org.json.JSONObject packet = new org.json.JSONObject(new String(payload, StandardCharsets.UTF_8));
+                    target = "__next_message__".equals(dropPayload) ? "message".equals(packet.optString("kind")) : dropPayload.equals(packet.optString("payload"));
+                } catch (Exception ignored) { }
             }
             if(target && dropNext.compareAndSet(true,false)){lost.countDown();throw new IOException("synthetic lost receipt");}return answer;
         }

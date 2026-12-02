@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class GpgEngine {
     private static final Object LOCK = new Object();
-    private static final int INPUT_MAX = 256 * 1024;
+    private static final int INPUT_MAX = 512 * 1024;
     private static final int STATUS_MAX = 128 * 1024;
     private static final long TIMEOUT_MS = 60000;
     private final File home;
