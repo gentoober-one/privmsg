@@ -1,0 +1,8 @@
+/build/
+/dist/
+/.android-work/
+/app/src/main/jniLibs/
+__pycache__/
+*.py[cod]
+*.keystore
+*.jks

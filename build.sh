@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+ROOT=$(pwd)
+CACHE=${PRIVMSG_ANDROID_CACHE:-/tmp/privmsg-android-build}
+mkdir -p "$CACHE" "$ROOT/build/classes" "$ROOT/build/dex" "$ROOT/dist"
+download() {
+  file=$1 url=$2 sum=$3
+  if ! printf '%s  %s\n' "$sum" "$CACHE/$file" | sha256sum -c - >/dev/null 2>&1; then
+    curl -fL "$url" -o "$CACHE/$file.part"
+    printf '%s  %s\n' "$sum" "$CACHE/$file.part" | sha256sum -c - >/dev/null
+    mv "$CACHE/$file.part" "$CACHE/$file"
+  fi
+}
+download platform.zip https://dl.google.com/android/repository/platform-35_r02.zip 0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0
+download build-tools.zip https://dl.google.com/android/repository/build-tools_r35_linux.zip bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88
+download ecj.jar https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/3.39.0/ecj-3.39.0.jar 01f5a92ac19bb2b3bf85e295a68f2c73c264369109158b566ce9b490af982948
+download r8.jar https://dl.google.com/dl/android/maven2/com/android/tools/r8/9.5.34/r8-9.5.34.jar 4707833a0187bc2715a0f7da0193954a27e411bfdf2f4ebdd320d35fdb630a35
+download tor.aar https://raw.githubusercontent.com/guardianproject/gpmaven/master/info/guardianproject/tor-android/0.4.9.17.1/tor-android-0.4.9.17.1.aar 74d007c4ed6b5ff4fdadf3e2c3113fe7d7b4026717e633230cd8936a141a9ac3
+download localbroadcast.aar https://dl.google.com/dl/android/maven2/androidx/localbroadcastmanager/localbroadcastmanager/1.1.0/localbroadcastmanager-1.1.0.aar a22b94a77789f3b34becd24082231300524011ccc83f026142c49ad60131379b
+unzip -oq "$CACHE/platform.zip" -d "$CACHE/sdk"
+unzip -oq "$CACHE/build-tools.zip" -d "$CACHE/sdk"
+SDK="$CACHE/sdk/android-35/android.jar"
+TOOLS="$CACHE/sdk/android-15"
+WORK=$(mktemp -d "$ROOT/build/work.XXXXXXXX")
+trap 'rm -rf "$WORK"' EXIT HUP INT TERM
+mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/lib/arm64-v8a"
+# GnuPG executables and dependencies are packaged as native ARM64 files.
+"$ROOT/prepare-gpg.sh"
+cp "$ROOT"/app/src/main/jniLibs/arm64-v8a/*.so "$WORK/lib/arm64-v8a/"
+unzip -p "$CACHE/tor.aar" classes.jar > "$WORK/tor.jar"
+unzip -p "$CACHE/localbroadcast.aar" classes.jar > "$WORK/localbroadcast.jar"
+unzip -p "$CACHE/tor.aar" jni/arm64-v8a/libtor.so > "$WORK/lib/arm64-v8a/libtor.so"
+# The Android platform stubs omit LambdaMetafactory; compile against the host JRE
+# plus android.jar, then desugar Java lambdas into DEX with D8.
+java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$WORK/tor.jar:$WORK/localbroadcast.jar" -d "$WORK/classes" "$ROOT"/app/src/main/java/one/gentoober/privmsg/*.java
+# D8 accepts class directories via zip archive. Include Tor and AndroidX classes.
+(cd "$WORK/classes" && zip -qr "$WORK/app-classes.jar" .)
+java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/app-classes.jar" "$WORK/tor.jar" "$WORK/localbroadcast.jar"
+"$TOOLS/aapt" package -f -M "$ROOT/app/src/main/AndroidManifest.xml" -I "$SDK" -A "$ROOT/app/src/main/assets" -F "$ROOT/build/unsigned.apk"
+(cd "$WORK/dex" && zip -q -u "$ROOT/build/unsigned.apk" classes.dex)
+(cd "$WORK" && zip -q -r "$ROOT/build/unsigned.apk" lib)
+"$TOOLS/zipalign" -f -p 4 "$ROOT/build/unsigned.apk" "$ROOT/build/aligned.apk"
+if [ ! -f "$ROOT/build/debug.keystore" ]; then
+  keytool -genkeypair -keystore "$ROOT/build/debug.keystore" -storepass android -keypass android -alias privmsg-debug -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=Privmsg experimental' -noprompt >/dev/null 2>&1
+fi
+"$TOOLS/apksigner" sign --ks "$ROOT/build/debug.keystore" --ks-key-alias privmsg-debug --ks-pass pass:android --key-pass pass:android --out "$ROOT/dist/privmsg-android-experimental.apk" "$ROOT/build/aligned.apk"
+"$TOOLS/apksigner" verify --verbose "$ROOT/dist/privmsg-android-experimental.apk"
+"$TOOLS/aapt" dump badging "$ROOT/dist/privmsg-android-experimental.apk"
+printf '\nAPK: %s\n' "$ROOT/dist/privmsg-android-experimental.apk"

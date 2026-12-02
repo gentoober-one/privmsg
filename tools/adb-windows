@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Forward to Windows adb; translate only host paths of transfer commands.
+set -euo pipefail
+command -v adb.exe >/dev/null || { printf '%s\n' 'adb.exe não encontrado no PATH.' >&2; exit 127; }
+args=("$@")
+count=${#args[@]}
+index=0
+while (( index < count )); do
+  case "${args[index]}" in
+    -s|-t|-H|-P|-L) ((index+=2));;
+    -a|-d|-e|--one-device|--exit-on-write-error) ((index+=1));;
+    *) break;;
+  esac
+done
+if (( index >= count )); then exec adb.exe "${args[@]}"; fi
+command_name=${args[index]}
+((index+=1))
+case "$command_name" in
+  install|install-multiple|install-multi-package)
+    for ((i=index; i<count; i++)); do
+      case "${args[i]}" in -*) continue;; esac
+      if [[ -f "${args[i]}" ]]; then args[i]=$(wslpath -w "$(realpath -- "${args[i]}")"); fi
+    done;;
+  push)
+    # The final argument is the remote path, even if that path exists on Linux.
+    for ((i=index; i<count-1; i++)); do
+      case "${args[i]}" in -*) continue;; esac
+      if [[ -e "${args[i]}" ]]; then args[i]=$(wslpath -w "$(realpath -- "${args[i]}")"); fi
+    done;;
+  pull)
+    # Translate an explicitly supplied local destination, never the device path.
+    positional=()
+    for ((i=index; i<count; i++)); do
+      case "${args[i]}" in -*) continue;; esac
+      positional+=("$i")
+    done
+    if (( ${#positional[@]} >= 2 )); then
+      i=${positional[${#positional[@]}-1]}
+      args[i]=$(wslpath -w "$(realpath -m -- "${args[i]}")")
+    fi;;
+esac
+exec adb.exe "${args[@]}"

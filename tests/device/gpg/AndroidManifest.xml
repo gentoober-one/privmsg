@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="one.gentoober.gpgprobe">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+  <application android:allowBackup="false" android:extractNativeLibs="true" android:label="Teste sintético GPG">
+    <activity android:name="one.gentoober.privmsg.GpgProbe" android:exported="true">
+      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+    </activity>
+  </application>
+</manifest>

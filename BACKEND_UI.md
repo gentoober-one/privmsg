@@ -1,0 +1,14 @@
+# Contrato da interface Android
+
+`MainActivity` obtém um objeto `PrivmsgBackend` por `BackendProvider.create(Context)`. O método `JSONObject call(String action, JSONObject args) throws Exception` é chamado em um worker serial, nunca na thread principal. Todo sucesso retorna `{"ok":true,...}`; erro lança exceção ou retorna `{"ok":false}`. A UI não mostra mensagens de exceções: elas podem conter dados sensíveis. As funções devem retornar erros imediatamente se a operação não estiver disponível; não retornem sucesso simulado. O backend é responsável pela segurança, persistência, controle de acesso e ciclo de vida.
+
+- `status`, sem argumentos: `{ok, profile: boolean, contacts: [{id, alias, state}]}`. Não retornar perfis de outra aplicação. `state`: `pending`, `awaiting_peer`, `waiting`, `connected`, `verified`, `key_changed`, `blocked`.
+- `create_profile`, sem argumentos: `{ok}`. Não deve solicitar dados pessoais.
+- `create_invite`, `{alias}`: `{ok, invite}`. O texto opaco será entregue pelo Android Sharesheet após ação do usuário. Um convite precisa de validade, aleatoriedade e consumo único persistido. O endereço onion e a chave devem ser autenticados.
+- `accept_invite`, `{alias, invite}`: `{ok, relation}`. A relação inicia pendente e ainda não autoriza conversa. No erro, não informar `ok` verdadeiro.
+- `get_conversation`, `{relation}`: `{ok, alias, state, local_fingerprint, peer_fingerprint, local_verified, peer_verified, messages: [{direction, text, delivery}]}`. Direction é `in` ou `out`; delivery `queued`, `waiting` ou `delivered`. As fingerprints são completas e legíveis; `peer_verified` só pode ser true após a confirmação autenticada do outro lado e `local_verified` só após comparação. `key_changed` ou `blocked` deve impedir envio no backend independentemente do botão da UI. O backend só retorna texto após validá-lo e persisti-lo.
+- `confirm_fingerprints`, `{relation}`: `{ok}`. Registra apenas a confirmação local e encaminha confirmação autenticada. Nunca presumir confirmação remota.
+- `send_message`, `{relation, text}`: `{ok}` após persistir mensagem cifrada na fila; requer as duas confirmações e relação não bloqueada. Confirmação de entrega só após recibo autenticado do destinatário persistido.
+- `block`, `{relation}` e `end`, `{relation}`: `{ok}` após concluir; impedir entrada e saída imediatamente. Encerrar apaga estado e chaves de acordo com a política explícita de retenção.
+
+A UI consulta `status` ou `get_conversation` periodicamente. A implementação precisa lidar com concorrência dos listeners de rede e com múltiplas ações na mesma relação. Nenhum texto, chave ou convite deve ser gravado em logs. Os argumentos não devem ser preservados como texto claro em arquivos temporários. A tela usa FLAG_SECURE para reduzir exposição por captura, sem prometer proteção contra dispositivo comprometido.

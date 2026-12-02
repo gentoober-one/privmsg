@@ -1,0 +1,199 @@
+package one.gentoober.privmsg;
+
+import android.util.JsonReader;
+import android.util.JsonToken;
+import org.json.JSONObject;
+import java.io.IOException;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.charset.CodingErrorAction;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/** Envelope OpenPGP; nunca retorna plaintext antes de validar assinatura e contexto. */
+public final class OpenPgp {
+    private static final int MAX_KEY = 65536, MAX_MESSAGE = 16384, MAX_CIPHER = 131072;
+    private final GpgEngine engine;
+    public OpenPgp(GpgEngine engine) { if (engine == null) throw new IllegalArgumentException(); this.engine = engine; }
+    private static IOException failure() { return new IOException("Operação OpenPGP recusada"); }
+    private static String fingerprint(String fpr) throws IOException {
+        if (fpr == null || !fpr.matches("(?:[A-F0-9]{40}|[A-F0-9]{64})")) throw failure();
+        return fpr;
+    }
+    private GpgEngine.Result run(byte[] data, int max, String... args) throws IOException {
+        GpgEngine.Result r = engine.run(Arrays.asList(args), data, max);
+        if (r.exitCode != 0) throw failure();
+        return r;
+    }
+    private static final byte[] EMPTY = new byte[0];
+
+    public String generate() throws IOException {
+        // Unique pseudonymous UID prevents collisions when the peer key is already imported.
+        // It contains no personal information and is unrelated across relationships.
+        byte[] random = new byte[16]; new java.security.SecureRandom().nextBytes(random);
+        StringBuilder uid = new StringBuilder("Privado ");
+        for (byte b : random) uid.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
+        GpgEngine.Result r = run(EMPTY, 65536, "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", uid.toString(), "ed25519", "sign", "1y");
+        String fpr = null;
+        for (String line : r.status.split("\\n")) {
+            if (line.startsWith("[GNUPG:] KEY_CREATED ")) {
+                String[] fields = line.split(" +");
+                if (fpr != null || fields.length != 4) throw failure();
+                fpr = fingerprint(fields[3]);
+            }
+        }
+        if (fpr == null) throw failure();
+        run(EMPTY, 65536, "--pinentry-mode", "loopback", "--passphrase", "", "--quick-add-key", fpr, "cv25519", "encrypt", "1y");
+        usable(fpr);
+        return fpr;
+    }
+    private static final class KeyInfo {
+        String fpr, validity, expires;
+    }
+    private static List<KeyInfo> parseKeys(byte[] output, boolean rejectSecrets) throws IOException {
+        List<KeyInfo> keys = new ArrayList<>(); KeyInfo pending = null;
+        String content = new String(output, StandardCharsets.UTF_8);
+        for (String line : content.split("\\r?\\n")) {
+            String[] fields = line.split(":", -1);
+            if (fields.length == 0) continue;
+            if (rejectSecrets && (fields[0].equals("sec") || fields[0].equals("ssb"))) throw failure();
+            if (fields[0].equals("pub")) {
+                if (fields.length < 7) throw failure();
+                pending = new KeyInfo(); pending.validity = fields[1]; pending.expires = fields[6]; keys.add(pending);
+            } else if (fields[0].equals("fpr") && pending != null && pending.fpr == null) {
+                if (fields.length < 10) throw failure(); pending.fpr = fingerprint(fields[9]);
+            }
+        }
+        for (KeyInfo k : keys) if (k.fpr == null) throw failure();
+        return keys;
+    }
+    private static void checkKey(KeyInfo k) throws IOException {
+        if (k == null || k.fpr == null || Arrays.asList("r", "e", "d", "i").contains(k.validity)) throw failure();
+        if (k.expires != null && !k.expires.isEmpty()) {
+            try { if (Long.parseLong(k.expires) <= System.currentTimeMillis() / 1000L) throw failure(); }
+            catch (NumberFormatException e) { throw failure(); }
+        }
+    }
+    private void usable(String fpr) throws IOException {
+        fingerprint(fpr);
+        GpgEngine.Result r = run(EMPTY, 65536, "--with-colons", "--fixed-list-mode", "--fingerprint", "--list-keys", fpr);
+        List<KeyInfo> keys = parseKeys(r.stdout, false);
+        if (keys.size() != 1 || !fpr.equals(keys.get(0).fpr)) throw failure();
+        checkKey(keys.get(0));
+    }
+    public byte[] exportPublic(String fpr) throws IOException {
+        usable(fpr);
+        byte[] data = run(EMPTY, MAX_KEY, "--export", fpr).stdout;
+        if (data.length == 0) throw failure();
+        return data;
+    }
+    /** Valida uma única chave pública sem alterar o chaveiro. */
+    public String inspectPublic(byte[] key) throws IOException {
+        if (key == null || key.length == 0 || key.length > MAX_KEY) throw failure();
+        GpgEngine.Result inspect = run(key, MAX_KEY, "--with-colons", "--fixed-list-mode", "--import-options", "show-only", "--dry-run", "--import");
+        List<KeyInfo> keys = parseKeys(inspect.stdout, true);
+        if (keys.size() != 1) throw failure();
+        KeyInfo info = keys.get(0); checkKey(info);
+        return info.fpr;
+    }
+    /** expected may be null only for a new, unverified relation; compare and pin after independent verification. */
+    public String importPublic(byte[] key, String expected) throws IOException {
+        if (expected != null) fingerprint(expected);
+        String fpr = inspectPublic(key);
+        if (expected != null && !expected.equals(fpr)) throw failure();
+        run(key, 65536, "--import");
+        usable(fpr);
+        return fpr;
+    }
+    public String importPublic(byte[] key) throws IOException { return importPublic(key, null); }
+    public byte[] sign(byte[] data, String sender) throws IOException {
+        usable(sender); if (data == null || data.length > MAX_KEY) throw failure();
+        return run(data, MAX_CIPHER, "--local-user", sender, "--sign").stdout;
+    }
+    /** Unauthenticated inspection only. Never authorize anything from these bytes;
+     * callers must import the key and call verifySigned before use. */
+    public static byte[] peekSigned(GpgEngine scratch, byte[] signed) throws IOException {
+        if (scratch == null || signed == null || signed.length == 0 || signed.length > MAX_CIPHER) throw failure();
+        GpgEngine.Result r = scratch.run(Arrays.asList("--decrypt"), signed, MAX_KEY);
+        if (r.stdout.length == 0 || r.stdout.length > MAX_KEY) throw failure();
+        validateJson(decodeUtf8(r.stdout));
+        return r.stdout;
+    }
+    public byte[] verifySigned(byte[] signed, String sender) throws IOException {
+        usable(sender); if (signed == null || signed.length == 0 || signed.length > MAX_CIPHER) throw failure();
+        GpgEngine.Result r = run(signed, MAX_KEY, "--decrypt");
+        validateSignature(r, sender, false);
+        return r.stdout;
+    }
+    private void validateSignature(GpgEngine.Result r, String sender, boolean encrypted) throws IOException {
+        Set<String> bad = new HashSet<>(Arrays.asList("BADSIG", "ERRSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "KEYEXPIRED", "SIGEXPIRED", "KEYREVOKED", "NO_PUBKEY", "DECRYPTION_FAILED", "BADMDC", "NODATA"));
+        int signatures = 0; boolean decrypted = false;
+        for (String line : r.status.split("\\n")) {
+            if (!line.startsWith("[GNUPG:] ")) continue;
+            String[] fields = line.substring(9).split(" +");
+            if (fields.length == 0 || bad.contains(fields[0])) throw failure();
+            if (fields[0].equals("DECRYPTION_OKAY")) decrypted = true;
+            if (fields[0].equals("VALIDSIG")) {
+                signatures++;
+                if (fields.length < 11 || !sender.equals(fields[10])) throw failure();
+            }
+        }
+        if (signatures != 1 || (encrypted && !decrypted)) throw failure();
+    }
+    public byte[] seal(JSONObject payload, String sender, String recipient) throws IOException {
+        validate(payload, sender, recipient, payload == null ? null : payload.optString("conversation", null), payload == null ? null : new HashSet<>(Arrays.asList(payload.optString("type", ""))));
+        byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
+        if (data.length > MAX_MESSAGE) throw failure();
+        usable(sender); usable(recipient);
+        return run(data, MAX_CIPHER, "--trust-model", "always", "--local-user", sender, "--recipient", recipient, "--sign", "--encrypt").stdout;
+    }
+    public JSONObject open(byte[] ciphertext, String expectedSender, String expectedRecipient, String conversation, Set<String> allowedTypes) throws IOException {
+        usable(expectedSender); usable(expectedRecipient);
+        if (ciphertext == null || ciphertext.length == 0 || ciphertext.length > MAX_CIPHER) throw failure();
+        GpgEngine.Result r = run(ciphertext, MAX_MESSAGE, "--decrypt");
+        validateSignature(r, expectedSender, true);
+        try {
+            String raw = decodeUtf8(r.stdout);
+            validateJson(raw);
+            JSONObject payload = new JSONObject(raw);
+            validate(payload, expectedSender, expectedRecipient, conversation, allowedTypes);
+            return payload;
+        } catch (IOException e) { throw e; }
+        catch (Exception e) { throw failure(); }
+    }
+    private static void validate(JSONObject value, String sender, String recipient, String conversation, Set<String> types) throws IOException {
+        fingerprint(sender); fingerprint(recipient);
+        if (value == null || !(value.opt("v") instanceof Integer) || value.optInt("v", 0) != 1 ||
+            conversation == null || !conversation.matches("[0-9a-f]{64}") || !conversation.equals(value.optString("conversation")) ||
+            !sender.equals(value.optString("sender")) || !recipient.equals(value.optString("recipient")) ||
+            types == null || !types.contains(value.optString("type")) || !value.optString("id").matches("[0-9a-f]{64}")) throw failure();
+    }
+    private static String decodeUtf8(byte[] input) throws IOException {
+        try { return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(input)).toString(); }
+        catch (java.nio.charset.CharacterCodingException e) { throw failure(); }
+    }
+    private static void validateJson(String raw) throws IOException {
+        try (JsonReader r = new JsonReader(new StringReader(raw))) {
+            r.setLenient(false); checkJsonValue(r, 0); if (r.peek() != JsonToken.END_DOCUMENT) throw failure();
+        } catch (IllegalStateException e) { throw failure(); }
+    }
+    private static void checkJsonValue(JsonReader reader, int depth) throws IOException {
+        if (depth > 16) throw failure();
+        JsonToken token = reader.peek();
+        if (token == JsonToken.BEGIN_OBJECT) {
+            reader.beginObject(); Set<String> names = new HashSet<>();
+            while (reader.hasNext()) { if (!names.add(reader.nextName())) throw failure(); checkJsonValue(reader, depth + 1); }
+            reader.endObject();
+        } else if (token == JsonToken.BEGIN_ARRAY) {
+            reader.beginArray(); while (reader.hasNext()) checkJsonValue(reader, depth + 1); reader.endArray();
+        } else if (token == JsonToken.STRING || token == JsonToken.NUMBER) reader.nextString();
+        else if (token == JsonToken.BOOLEAN) reader.nextBoolean();
+        else if (token == JsonToken.NULL) reader.nextNull();
+        else throw failure();
+    }
+}

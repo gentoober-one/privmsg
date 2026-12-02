@@ -1,0 +1,78 @@
+package one.gentoober.privmsg;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import android.os.Bundle;
+import org.json.JSONObject;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+/** Temporary test APK: owns its own app UID, files, Keystore key, GPG home and Tor.
+ * All requests must contain an ephemeral secret; NEVER enable in the real app.
+ * Only synthetic identities and messages may enter this bridge. */
+public final class InstrumentProbe extends Instrumentation {
+    private static final String EXPECTED_PACKAGE = "one.gentoober.privmsg.instrumentprobe";
+    private static final int MAX_FRAME = 256 * 1024;
+    private String token;
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        token = args == null ? null : args.getString("run_id");
+        if (token == null || !token.matches("[a-f0-9]{32}")) {
+            Bundle failure = new Bundle(); failure.putString("result", "INVALID_RUN_ID");
+            finish(Activity.RESULT_CANCELED, failure); return;
+        }
+        start();
+    }
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        try {
+            Context context = getTargetContext();
+            if (!EXPECTED_PACKAGE.equals(context.getPackageName()) || !EXPECTED_PACKAGE.equals(getContext().getPackageName()))
+                throw new SecurityException("test package mismatch");
+            final AndroidBackend backend = new AndroidBackend(context);
+            final Set<String> allowed = new HashSet<>(Arrays.asList("status", "create_profile", "create_invite", "accept_invite", "get_conversation", "confirm_fingerprints", "send_message", "block", "end"));
+            try (LocalServerSocket listener = new LocalServerSocket("privmsg-instrument-" + token)) {
+                Bundle status = new Bundle(); status.putString("result", "READY"); sendStatus(1, status);
+                boolean running = true;
+                while (running) {
+                    try (LocalSocket socket = listener.accept()) {
+                        socket.setSoTimeout(300000);
+                        DataInputStream in = new DataInputStream(socket.getInputStream());
+                        DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                        int length = in.readInt();
+                        if (length < 1 || length > MAX_FRAME) continue;
+                        byte[] bytes = new byte[length]; in.readFully(bytes);
+                        JSONObject request = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+                        if (!MessageDigest.isEqual(token.getBytes(StandardCharsets.US_ASCII), request.optString("token", "").getBytes(StandardCharsets.US_ASCII))) continue;
+                        String action = request.optString("action", "");
+                        JSONObject response;
+                        if ("quit".equals(action)) { response = new JSONObject().put("ok", true); running = false; }
+                        else if (!allowed.contains(action)) response = new JSONObject().put("ok", false).put("error", "ação recusada");
+                        else {
+                            try { response = backend.call(action, request.optJSONObject("args") == null ? new JSONObject() : request.getJSONObject("args")); }
+                            catch (Exception e) { response = new JSONObject().put("ok", false).put("error", e.getClass().getSimpleName()); }
+                        }
+                        byte[] body = response.toString().getBytes(StandardCharsets.UTF_8);
+                        if (body.length > MAX_FRAME) throw new EOFException();
+                        out.writeInt(body.length); out.write(body); out.flush();
+                    } catch (Exception ignored) { /* No secrets, input, or stack traces in logcat. */ }
+                }
+            }
+            result.putString("result", "FINISHED");
+            finish(Activity.RESULT_OK, result);
+        } catch (Throwable failure) {
+            result.putString("result", "FAILED");
+            result.putString("kind", failure.getClass().getSimpleName());
+            finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+}

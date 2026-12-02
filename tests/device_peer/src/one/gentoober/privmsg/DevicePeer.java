@@ -1,0 +1,70 @@
+package one.gentoober.privmsg;
+
+import android.content.Context;
+import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+
+/** Synthetic Linux peers for Android interoperability tests only. JSONL on private pipes. */
+public final class DevicePeer {
+    public static void main(String[] args) throws Exception {
+        if (args.length != 1) throw new IllegalArgumentException("private test directory required");
+        File root = new File(args[0]);
+        Map<String, AndroidBackend> peers = new HashMap<>();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = in.readLine()) != null) {
+                JSONObject response;
+                try {
+                    if (line.length() > 262144) throw new IllegalArgumentException();
+                    JSONObject req = new JSONObject(line);
+                    String name = req.getString("peer"), action = req.getString("action");
+                    if (action.equals("hold_network")) {
+                        synchronized (TorBackend.gate) { TorBackend.holdNetwork = true; }
+                        System.out.println(new JSONObject().put("ok", true).toString());
+                        System.out.flush();
+                        continue;
+                    }
+                    if (action.equals("release_and_drop")) {
+                        String payload = req.getJSONObject("args").getString("cipher");
+                        if (payload.isEmpty() || payload.length() > 200000) throw new IllegalArgumentException();
+                        synchronized (TorBackend.gate) {
+                            TorBackend.dropPayload = payload;
+                            TorBackend.dropNext.set(true);
+                            TorBackend.holdNetwork = false;
+                            TorBackend.gate.notifyAll();
+                        }
+                        System.out.println(new JSONObject().put("ok", true).toString());
+                        System.out.flush();
+                        continue;
+                    }
+                    if (action.equals("drop_status")) {
+                        System.out.println(new JSONObject().put("ok", true).put("lost", TorBackend.lost.getCount() == 0).toString());
+                        System.out.flush();
+                        continue;
+                    }
+                    if (!name.matches("[a-z0-9]{1,16}")) throw new IllegalArgumentException();
+                    if (!(action.equals("status") || action.equals("create_profile") || action.equals("create_invite") ||
+                            action.equals("accept_invite") || action.equals("get_conversation") || action.equals("confirm_fingerprints") ||
+                            action.equals("send_message") || action.equals("block") || action.equals("end"))) throw new IllegalArgumentException();
+                    AndroidBackend peer = peers.get(name);
+                    if (peer == null) {
+                        peer = new AndroidBackend(new Context(new File(root, name)));
+                        peers.put(name, peer);
+                    }
+                    JSONObject values = req.optJSONObject("args");
+                    response = peer.call(action, values == null ? new JSONObject() : values);
+                } catch (Exception e) {
+                    // Do not leak exception details, invitations, fingerprints or message text to logs.
+                    response = new JSONObject().put("ok", false).put("error", e.getClass().getSimpleName());
+                }
+                System.out.println(response.toString());
+                System.out.flush();
+            }
+        } finally { TorBackend.closeAll(); }
+    }
+}

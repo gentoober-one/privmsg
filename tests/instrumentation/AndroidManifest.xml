@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="one.gentoober.privmsg.instrumentprobe" android:versionCode="1" android:versionName="test-only">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:debuggable="true" android:allowBackup="false" android:extractNativeLibs="true" android:label="Privmsg teste isolado">
+        <service android:name="org.torproject.jni.TorService" android:exported="false" />
+    </application>
+    <instrumentation android:name="one.gentoober.privmsg.InstrumentProbe" android:targetPackage="one.gentoober.privmsg.instrumentprobe" android:functionalTest="true" android:label="Privmsg teste isolado" />
+</manifest>
