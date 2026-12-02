@@ -1,4 +1,6 @@
-# Privmsg Android — experimental
+# Privmsg — experimental
+
+<img src="assets/privmsg-icon.png" alt="Ícone do Privmsg" width="128">
 
 Converse por texto com outra pessoa usando serviços onion do Tor e mensagens OpenPGP assinadas e cifradas. O aplicativo não pede telefone, e-mail, nome civil ou cadastro. Cada relação tem suas próprias chaves e seu próprio endereço onion; os apelidos são locais. Este é um projeto separado, inspirado no [encmsg](https://github.com/gentoober-one/encmsg).
 
@@ -13,7 +15,7 @@ O APK é destinado a Android 10 ou superior em aparelhos **arm64-v8a**. Para com
 adb install dist/privmsg-android-experimental.apk
 ```
 
-O APK gerado é assinado com uma chave local de **depuração**, criada em `build/debug.keystore`. Guarde essa chave em local privado se precisar atualizar sua própria instalação: um APK assinado por outra chave não atualiza o aplicativo instalado. Essa assinatura serve para desenvolvimento; não estabelece a identidade de um publicador e não é apropriada para uma publicação de produção. A compilação não é reproduzível byte a byte.
+O APK gerado é assinado com uma chave local de **depuração**, criada em `build/debug.keystore`. Guarde essa chave em local privado se precisar atualizar sua própria instalação: um APK assinado por outra chave não atualiza o aplicativo instalado. Essa assinatura serve para desenvolvimento; não estabelece a identidade de um publicador e não é apropriada para uma publicação de produção. Para atualizar uma instalação de desenvolvimento existente, é possível informar a mesma chave com `PRIVMSG_ANDROID_KEYSTORE=/caminho/para/debug.keystore ./build.sh`; esse processo espera o alias e a senha de depuração definidos no script. A compilação não é reproduzível byte a byte.
 
 Os executáveis GnuPG e suas bibliotecas vêm de pacotes Termux adaptados para Android; o Tor vem do Guardian Project. A correspondência exata entre receitas de código-fonte e binários GnuPG ainda não foi demonstrada e precisa ser resolvida antes da redistribuição. Consulte [GPG-ANDROID-EXPERIMENTAL.md](GPG-ANDROID-EXPERIMENTAL.md) e [TOR_ANDROID.md](TOR_ANDROID.md).
 
@@ -52,4 +54,4 @@ As decisões e o histórico técnico estão em [PORTABILIDADE.md](PORTABILIDADE.
 
 ## iOS
 
-Não há aplicativo nem instalador para iOS nesta versão. A investigação e os requisitos de interoperabilidade estão em [docs/ios](docs/ios/README.md).
+O diretório [ios/](ios/README.md) contém uma interface inicial em SwiftUI, modelos do protocolo e testes de validação. **Ainda não é um mensageiro funcional:** Tor, GnuPG, armazenamento e entrega de mensagens não foram integrados, e não há instalador iOS. A investigação e os requisitos de interoperabilidade estão em [docs/ios](docs/ios/README.md).

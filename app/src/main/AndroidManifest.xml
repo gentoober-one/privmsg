@@ -1,7 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="one.gentoober.privmsg" android:versionCode="3" android:versionName="0.3-experimental">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="one.gentoober.privmsg" android:versionCode="4" android:versionName="0.4-experimental">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:extractNativeLibs="true" android:allowBackup="false" android:label="Privmsg experimental" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
+    <application android:extractNativeLibs="true" android:allowBackup="false" android:icon="@mipmap/ic_launcher" android:label="Privmsg experimental" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
         <service android:name="org.torproject.jni.TorService" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

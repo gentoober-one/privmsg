@@ -1,0 +1,6 @@
+/PrivmsgIOS.xcodeproj/
+/build/
+/DerivedData/
+.build/
+.swiftpm/
+*.xcuserstate

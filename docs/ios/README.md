@@ -1,8 +1,9 @@
 # Privmsg para iOS — preparação
 
 Este diretório registra o trabalho necessário para portar o Privmsg Android para
-iOS. **Não contém um aplicativo iOS, não gera um IPA e não está pronto para
-uso.** A referência de interoperabilidade está em [PROTOCOLO.md](PROTOCOLO.md).
+iOS. Há agora uma [estrutura inicial de aplicativo](../../ios/README.md), mas
+**ela não permite trocar mensagens, não gera um IPA assinado e não está pronta
+para uso.** A referência de interoperabilidade está em [PROTOCOLO.md](PROTOCOLO.md).
 
 O projeto Android usa GnuPG e Tor próprios do Android. Os binários, o serviço
 Android e o acesso ao Android Keystore não funcionam no iOS. Substituí-los por
@@ -30,8 +31,8 @@ TestFlight ou distribuição ad hoc; não é equivalente a enviar um APK.
 3. Adaptar chaveiro, armazenamento e estados de confiança, com transações
    duráveis para mensagens, fila e deduplicação. Proteger chaves com recursos do
    iOS, sem alegar sigilo que não tenha sido medido e testado.
-4. Implementar interface em português e verificar compatibilidade bidirecional
-   com o Android conforme [PROTOCOLO.md](PROTOCOLO.md).
+4. Integrar a interface inicial em português a uma implementação real e verificar
+   compatibilidade bidirecional com o Android conforme [PROTOCOLO.md](PROTOCOLO.md).
 5. Testar em iPhones reais e Android, incluindo Tor real, suspensão, reinício,
    ataque de substituição de chave, falhas de assinatura, duplicatas, privacidade
    em disco e tráfego de rede antes de distribuir o instalador.

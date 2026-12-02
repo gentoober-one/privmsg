@@ -37,14 +37,19 @@ java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$WORK/tor.jar:$
 # D8 accepts class directories via zip archive. Include Tor and AndroidX classes.
 (cd "$WORK/classes" && zip -qr "$WORK/app-classes.jar" .)
 java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/app-classes.jar" "$WORK/tor.jar" "$WORK/localbroadcast.jar"
-"$TOOLS/aapt" package -f -M "$ROOT/app/src/main/AndroidManifest.xml" -I "$SDK" -A "$ROOT/app/src/main/assets" -F "$ROOT/build/unsigned.apk"
+"$TOOLS/aapt" package -f -M "$ROOT/app/src/main/AndroidManifest.xml" -I "$SDK" -A "$ROOT/app/src/main/assets" -S "$ROOT/app/src/main/res" -F "$ROOT/build/unsigned.apk"
 (cd "$WORK/dex" && zip -q -u "$ROOT/build/unsigned.apk" classes.dex)
 (cd "$WORK" && zip -q -r "$ROOT/build/unsigned.apk" lib)
 "$TOOLS/zipalign" -f -p 4 "$ROOT/build/unsigned.apk" "$ROOT/build/aligned.apk"
-if [ ! -f "$ROOT/build/debug.keystore" ]; then
-  keytool -genkeypair -keystore "$ROOT/build/debug.keystore" -storepass android -keypass android -alias privmsg-debug -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=Privmsg experimental' -noprompt >/dev/null 2>&1
+KEYSTORE=${PRIVMSG_ANDROID_KEYSTORE:-"$ROOT/build/debug.keystore"}
+if [ ! -f "$KEYSTORE" ]; then
+  if [ -n "${PRIVMSG_ANDROID_KEYSTORE:-}" ]; then
+    printf 'Keystore não encontrado: %s\n' "$KEYSTORE" >&2
+    exit 1
+  fi
+  keytool -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android -alias privmsg-debug -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=Privmsg experimental' -noprompt >/dev/null 2>&1
 fi
-"$TOOLS/apksigner" sign --ks "$ROOT/build/debug.keystore" --ks-key-alias privmsg-debug --ks-pass pass:android --key-pass pass:android --out "$ROOT/dist/privmsg-android-experimental.apk" "$ROOT/build/aligned.apk"
+"$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias privmsg-debug --ks-pass pass:android --key-pass pass:android --out "$ROOT/dist/privmsg-android-experimental.apk" "$ROOT/build/aligned.apk"
 "$TOOLS/apksigner" verify --verbose "$ROOT/dist/privmsg-android-experimental.apk"
 "$TOOLS/aapt" dump badging "$ROOT/dist/privmsg-android-experimental.apk"
 printf '\nAPK: %s\n' "$ROOT/dist/privmsg-android-experimental.apk"
