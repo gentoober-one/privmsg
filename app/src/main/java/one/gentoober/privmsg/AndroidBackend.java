@@ -23,6 +23,41 @@ public final class AndroidBackend implements PrivmsgBackend {
     private boolean stateUncertain;
     private boolean transportRegistered;
     private static final int MAX_CONTACTS = 16, MAX_HISTORY = 500, MAX_PENDING = 100;
+    private static final String[] ANONYMOUS_ADJECTIVES = {
+        "Agile", "Amber", "Ancient", "Arctic", "Autumn", "Azure", "Bashful", "Blue",
+        "Bold", "Breezy", "Bright", "Brisk", "Calm", "Candid", "Careful", "Clever",
+        "Cloudy", "Coastal", "Copper", "Coral", "Cosmic", "Cozy", "Crisp", "Crystal",
+        "Curious", "Dainty", "Daring", "Dawn", "Deep", "Distant", "Dreamy", "Dusky",
+        "Eager", "Early", "Earnest", "Emerald", "Evening", "Faint", "Fair", "Fancy",
+        "Ferny", "Fierce", "Floral", "Flying", "Forest", "Free", "Fresh", "Gentle",
+        "Glowing", "Golden", "Grand", "Green", "Happy", "Hazy", "Hidden", "Hollow",
+        "Honest", "Humble", "Icy", "Indigo", "Jolly", "Joyful", "Jubilant", "Keen",
+        "Kind", "Lively", "Lone", "Lucky", "Lunar", "Mellow", "Merry", "Misty",
+        "Modest", "Mossy", "Nimble", "Noble", "Northern", "Olive", "Open", "Pale",
+        "Patient", "Peaceful", "Pearl", "Playful", "Plucky", "Polite", "Proud", "Purple",
+        "Quiet", "Rapid", "Rare", "Rosy", "Round", "Royal", "Rustic", "Sandy",
+        "Scarlet", "Serene", "Shady", "Shining", "Silent", "Silver", "Simple", "Sleepy",
+        "Small", "Soft", "Solar", "Southern", "Sparkling", "Spring", "Starry", "Still",
+        "Sunny", "Swift", "Tender", "Tiny", "Tranquil", "Velvet", "Vivid", "Warm",
+        "Whispering", "Wild", "Willowy", "Winding", "Winter", "Wise", "Woodland", "Young"
+    };
+    private static final String[] ANONYMOUS_NOUNS = {
+        "Acorn", "Albatross", "Antelope", "Apple", "Badger", "Bamboo", "Basil", "Bay",
+        "Bear", "Bee", "Birch", "Bison", "Bloom", "Blossom", "Bluebird", "Brook",
+        "Butterfly", "Canyon", "Cedar", "Cherry", "Clover", "Cloud", "Comet", "Coral",
+        "Crane", "Creek", "Cricket", "Dahlia", "Dawn", "Deer", "Dolphin", "Dove",
+        "Dragonfly", "Dune", "Eagle", "Echo", "Elm", "Falcon", "Feather", "Fern",
+        "Finch", "Firefly", "Flame", "Flower", "Fox", "Frog", "Garden", "Ginkgo",
+        "Glen", "Grove", "Gull", "Hare", "Hawk", "Hazel", "Heron", "Holly",
+        "Honeybee", "Horizon", "Ibis", "Island", "Ivy", "Jasmine", "Juniper", "Kestrel",
+        "Lagoon", "Lake", "Lark", "Leaf", "Leopard", "Lilac", "Lily", "Linden",
+        "Lotus", "Lynx", "Magpie", "Maple", "Marigold", "Meadow", "Meteor", "Moon",
+        "Moth", "Mountain", "Oasis", "Ocean", "Orchid", "Otter", "Owl", "Panda",
+        "Pebble", "Petal", "Pine", "Plover", "Pond", "Poppy", "Quail", "Rain",
+        "Raven", "Reed", "River", "Robin", "Sage", "Seal", "Shell", "Shore",
+        "Skylark", "Snowdrop", "Sparrow", "Spring", "Spruce", "Star", "Stone", "Stream",
+        "Swan", "Thistle", "Tiger", "Tulip", "Valley", "Violet", "Willow", "Wren"
+    };
     private final java.util.Map<String, ArtiBackend> connections = new java.util.HashMap<>();
     // Always acquire lifecycle before this monitor. Network callbacks only use
     // this monitor, so starting a different relation cannot block them.
@@ -155,7 +190,22 @@ public final class AndroidBackend implements PrivmsgBackend {
         if (args.has("anonymous") && !(anonymous instanceof Boolean)) throw new Exception("opção anônima inválida");
         if (Boolean.TRUE.equals(anonymous)) {
             if (args.has("nickname")) throw new Exception("escolha um apelido ou a opção anônima");
-            return "Anônimo " + randomId().substring(0, 8);
+            JSONObject existing = contacts();
+            for (int attempt = 0; attempt < 32; attempt++) {
+                String adjective = ANONYMOUS_ADJECTIVES[random.nextInt(ANONYMOUS_ADJECTIVES.length)];
+                String noun = ANONYMOUS_NOUNS[random.nextInt(ANONYMOUS_NOUNS.length)];
+                if (adjective.equals(noun)) continue;
+                String candidate = adjective + noun;
+                boolean taken = false;
+                for (java.util.Iterator<String> ids = existing.keys(); ids.hasNext();) {
+                    if (candidate.equals(existing.getJSONObject(ids.next()).optString("local_nickname"))) {
+                        taken = true;
+                        break;
+                    }
+                }
+                if (!taken) return candidate;
+            }
+            throw new Exception("não foi possível gerar um apelido");
         }
         return readNickname(args);
     }

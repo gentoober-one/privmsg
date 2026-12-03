@@ -4,6 +4,7 @@ import android.content.Context;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -103,7 +104,7 @@ public final class BackendNicknameTest {
         String id = acceptor.call("accept_invite_v2", new JSONObject().put("invite", invite).put("anonymous", true)).getString("relation");
         until(() -> !"awaiting_join".equals(chat(acceptor, id).getString("state")), "anonymous join did not complete");
         String creatorName = chat(creator, id).getString("local_nickname"), acceptorName = chat(acceptor, id).getString("local_nickname");
-        check(creatorName.matches("Anônimo [0-9a-fA-F]{8}") && acceptorName.matches("Anônimo [0-9a-fA-F]{8}"),
+        check(creatorName.matches("[A-Z][a-z]+[A-Z][a-z]+") && acceptorName.matches("[A-Z][a-z]+[A-Z][a-z]+"),
             "anonymous nickname format invalid");
         labels(chat(creator, id), "Turma", creatorName, acceptorName);
         labels(chat(acceptor, id), creatorName, acceptorName, creatorName);
@@ -142,9 +143,73 @@ public final class BackendNicknameTest {
         labels(chat(acceptor, fallbackId), "Contato privado", null, null);
     }
 
+    private static void anonymousNameVariety(String root) throws Exception {
+        AndroidBackend backend = new AndroidBackend(new Context(new File(root, "nick-variety")));
+        java.lang.reflect.Method requested = AndroidBackend.class.getDeclaredMethod("requestedNickname", JSONObject.class);
+        requested.setAccessible(true);
+        Set<String> names = new HashSet<>();
+        for (int i = 0; i < 256; i++) {
+            String name = (String) requested.invoke(backend, new JSONObject().put("anonymous", true));
+            check(name.matches("[A-Z][a-z]+[A-Z][a-z]+"), "anonymous name has invalid format");
+            check(name.equals(RelationNickname.validate(name)), "anonymous name is not a valid nickname");
+            names.add(name);
+        }
+        // Accidental collisions are possible. This generous bound detects a
+        // small or constant name pool without requiring every draw to differ.
+        check(names.size() >= 230, "anonymous names have too little variety");
+    }
+
+    private static void anonymousNameCollision(String root) throws Exception {
+        Context context = new Context(new File(root, "nick-collision"));
+        java.lang.reflect.Field adjectivesField = AndroidBackend.class.getDeclaredField("ANONYMOUS_ADJECTIVES");
+        java.lang.reflect.Field nounsField = AndroidBackend.class.getDeclaredField("ANONYMOUS_NOUNS");
+        adjectivesField.setAccessible(true);
+        nounsField.setAccessible(true);
+        String[] adjectives = (String[]) adjectivesField.get(null), nouns = (String[]) nounsField.get(null);
+        String existing = adjectives[0] + nouns[0], expected = adjectives[0] + nouns[1];
+        check(!adjectives[0].equals(nouns[0]) && !adjectives[0].equals(nouns[1]), "collision fixture words overlap");
+        JSONObject contacts = new JSONObject().put("existing", new JSONObject().put("local_nickname", existing)
+                .put("messages", new org.json.JSONArray()));
+        new SecureStore(context).save(new JSONObject().put("contacts", contacts));
+        AndroidBackend backend = new AndroidBackend(context);
+        java.lang.reflect.Field randomField = AndroidBackend.class.getDeclaredField("random");
+        randomField.setAccessible(true);
+        randomField.set(backend, new java.security.SecureRandom() {
+            private int position;
+            @Override public int nextInt(int bound) {
+                int[] sequence = {0, 0, 0, 1};
+                return sequence[position++ % sequence.length];
+            }
+        });
+        java.lang.reflect.Method requested = AndroidBackend.class.getDeclaredMethod("requestedNickname", JSONObject.class);
+        requested.setAccessible(true);
+        String chosen = (String) requested.invoke(backend, new JSONObject().put("anonymous", true));
+        check(expected.equals(chosen), "existing local anonymous name was reused");
+        check(existing.equals(contact(context, "existing").getString("local_nickname")), "existing nickname changed");
+    }
+
+    private static void preserveOldAnonymousName(String root) throws Exception {
+        Context senderContext = new Context(new File(root, "nick-old-anonymous-sender"));
+        Context recipientContext = new Context(new File(root, "nick-old-anonymous-recipient"));
+        AndroidBackend sender = new AndroidBackend(senderContext), recipient = new AndroidBackend(recipientContext);
+        sender.call("create_profile", new JSONObject());
+        recipient.call("create_profile", new JSONObject());
+        String oldName = "Anônimo 12ab34cd";
+        String invite = sender.call("create_invite", new JSONObject().put("alias", "Contato").put("nickname", oldName)).getString("invite");
+        String id = recipient.call("accept_invite", new JSONObject().put("invite", invite).put("nickname", "Teste")).getString("relation");
+        until(() -> !"awaiting_join".equals(chat(recipient, id).getString("state")), "old name join did not complete");
+        labels(chat(recipient, id), oldName, "Teste", oldName);
+        TorBackend.closeContext(recipientContext);
+        AndroidBackend restarted = new AndroidBackend(recipientContext);
+        labels(chat(restarted, id), oldName, "Teste", oldName);
+    }
+
     public static void main(String[] args) throws Exception {
         for (int version = 1; version <= 2; version++) nicknamesAndReplay(args[0], version);
         anonymousAndLegacy(args[0]);
+        anonymousNameVariety(args[0]);
+        anonymousNameCollision(args[0]);
+        preserveOldAnonymousName(args[0]);
         System.out.println("PASS: apelidos em convites e aceites v1/v2, repetição, anonimato e interoperabilidade v0.5 (GnuPG real)");
     }
 }
