@@ -158,6 +158,20 @@ final class MainTranslations {
             case "Bloqueado": return "Blocked";
             case "Aguardando confirmação do convite. Verifique se os dois aparelhos estão conectados ao Tor.": return "Waiting for invitation confirmation. Check that both devices are connected to Tor.";
             case "Aguardando confirmação do contato": return "Waiting for contact confirmation";
+            case "Gravar áudio": return "Record audio";
+            case "Voz distorcida": return "Distorted voice";
+            case "A voz fica mais grave e lenta. A distorção não garante anonimato.": return "The voice becomes deeper and slower. Distortion does not guarantee anonymity.";
+            case "Toque em Iniciar para gravar até 2 minutos.": return "Tap Start to record up to 2 minutes.";
+            case "Iniciar": return "Start";
+            case "Gravando…": return "Recording…";
+            case "Parar": return "Stop";
+            case "Ouvir": return "Play";
+            case "Áudio pronto para envio.": return "Audio ready to send.";
+            case "Não foi possível gravar": return "Could not record";
+            case "Verifique a permissão do microfone e tente novamente.": return "Check the microphone permission and try again.";
+            case "Microfone desativado": return "Microphone disabled";
+            case "Permita o acesso ao microfone nas configurações do Android para gravar áudios.": return "Allow microphone access in Android settings to record audio.";
+            case "Não foi possível reproduzir o áudio.": return "Could not play the audio.";
             default: return null;
         }
     }

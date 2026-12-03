@@ -8,7 +8,7 @@ ZXING_JAR=$(sh tools/zxing-jar.sh)
 WORK=${PRIVMSG_INVITE_UI_PROBE_WORK:-/tmp/privmsg-invite-ui-probe}
 mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/dist"
 java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$ZXING_JAR" -d "$WORK/classes" \
-  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/InviteInput.java app/src/main/java/one/gentoober/privmsg/InviteQr.java app/src/main/java/one/gentoober/privmsg/RelationNickname.java app/src/main/java/one/gentoober/privmsg/MainActivity.java \
+  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/InviteInput.java app/src/main/java/one/gentoober/privmsg/InviteQr.java app/src/main/java/one/gentoober/privmsg/RelationNickname.java app/src/main/java/one/gentoober/privmsg/MainActivity.java app/src/main/java/one/gentoober/privmsg/VoiceRecording.java \
   app/src/main/java/one/gentoober/privmsg/ScreenCaptureSettings.java app/src/main/java/one/gentoober/privmsg/SettingsActivity.java app/src/main/java/one/gentoober/privmsg/AppLanguage.java app/src/main/java/one/gentoober/privmsg/MainTranslations.java app/src/main/java/one/gentoober/privmsg/MessageNotifications.java \
   tests/device_invite_ui/src/one/gentoober/privmsg/BackendProvider.java tests/device_invite_ui/src/one/gentoober/privmsg/ConnectionService.java \
   tests/device_invite_ui/src/one/gentoober/privmsg/InviteUiProbe.java tests/device_invite_ui/src/one/gentoober/privmsg/ScreenCaptureProbe.java tests/device_invite_ui/src/one/gentoober/privmsg/LanguageProbe.java

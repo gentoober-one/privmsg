@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="one.gentoober.voicetest" android:versionCode="1" android:versionName="1">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <application android:debuggable="true" android:allowBackup="false" android:label="Sonda isolada de voz" />
+  <instrumentation android:name="one.gentoober.privmsg.VoiceProbe" android:targetPackage="one.gentoober.voicetest" android:functionalTest="true" />
+</manifest>

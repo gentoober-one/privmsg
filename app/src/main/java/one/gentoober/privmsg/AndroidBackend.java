@@ -348,7 +348,9 @@ public final class AndroidBackend implements PrivmsgBackend {
             case "get_conversation": return conversation(args.getString("relation"));
             case "confirm_fingerprints": return confirm(args.getString("relation"));
             case "send_message": return sendMessage(args.getString("relation"), args.getString("text"), replyReference(args));
-            case "send_attachment": return sendAttachment(args.getString("relation"), args.getString("name"), args.getString("mime"), args.getString("uri"));
+            case "send_attachment": return sendAttachment(args.getString("relation"), args.getString("name"), args.getString("mime"), args.getString("uri"), null);
+            case "send_voice": return sendVoice(args.getString("relation"), args.opt("audio"));
+            case "preview_voice": return previewVoice(args.getString("relation"), args.getString("message"));
             case "save_attachment": return saveAttachment(args.getString("relation"), args.getString("id"), args.getString("uri"));
             case "delete_attachment": return deleteAttachment(args.getString("relation"), args.getString("id"));
             case "block": return block(args.getString("relation"));
@@ -1196,6 +1198,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         }
     }
     private static final int ATTACHMENT_LIMIT = 50 * 1024 * 1024;
+    private static final int VOICE_LIMIT = 4 * 1024 * 1024;
     private static final long ATTACHMENT_TOTAL = 200L * 1024 * 1024;
     private static int partCount(long size) { return (int)Math.max(1, (size + AttachmentStore.CHUNK - 1) / AttachmentStore.CHUNK); }
     private static String attachmentName(String name) throws Exception {
@@ -1230,7 +1233,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         }
         attachments.sweep(keep);
     }
-    private JSONObject sendAttachment(String id, String name, String mime, String uri) throws Exception {
+    private JSONObject sendAttachment(String id, String name, String mime, String uri, byte[] memory) throws Exception {
         JSONObject c=contact(id);
         if(!verifiedForTraffic(c) || c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optBoolean("invite_expired")) throw new Exception("contato não verificado");
         name=attachmentName(name); mime=attachmentMime(mime);
@@ -1238,15 +1241,17 @@ public final class AndroidBackend implements PrivmsgBackend {
         long available=ATTACHMENT_TOTAL-attachmentUsage(); if(available<0) throw new Exception("armazenamento cheio");
         String message=randomId(); JSONArray ids=new JSONArray(); int parts=0; long total=0; boolean committed=false;
         try {
-            try(java.io.InputStream in=AttachmentFiles.read(context,uri)) {
+            try(java.io.InputStream in=memory == null ? AttachmentFiles.read(context,uri) : new java.io.ByteArrayInputStream(memory)) {
                 byte[] buffer=new byte[AttachmentStore.CHUNK];
-                while(true) {
+                try { while(true) {
                     int size=0; while(size<buffer.length) { int n=in.read(buffer,size,buffer.length-size); if(n<0) break; if(n==0) { int b=in.read(); if(b<0) break; buffer[size++]=(byte)b; } else size+=n; }
                     if(size==0 && parts>0) break;
                     total+=size; if(total>ATTACHMENT_LIMIT || total>available || parts>=200) throw new Exception("arquivo excede o limite");
-                    attachments.put(id,message,parts,java.util.Arrays.copyOf(buffer,size)); ids.put(randomId()); parts++;
+                    byte[] chunk=java.util.Arrays.copyOf(buffer,size);
+                    try { attachments.put(id,message,parts,chunk); } finally { java.util.Arrays.fill(chunk,(byte)0); }
+                    ids.put(randomId()); parts++;
                     if(size<buffer.length) break;
-                }
+                } } finally { java.util.Arrays.fill(buffer,(byte)0); }
             }
             long created=now();
             boolean rotated=makeHistoryRoom(list);
@@ -1265,6 +1270,52 @@ public final class AndroidBackend implements PrivmsgBackend {
                 if(!referenced) attachments.delete(id,message,parts);
             }
         }
+    }
+    // Voice notes have a deliberately narrow, bounded format. They never need a
+    // plaintext temporary file: the normal attachment pipeline encrypts chunks.
+    private static void validateVoice(byte[] audio) throws Exception {
+        if(audio == null || audio.length < 46 || audio.length > VOICE_LIMIT || (audio.length & 1) != 0)
+            throw new Exception("áudio inválido");
+        java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(audio).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int rate=b.getInt(24);
+        if(!waveTag(audio,0,"RIFF") || b.getInt(4)!=audio.length-8 || !waveTag(audio,8,"WAVE")
+            || !waveTag(audio,12,"fmt ") || b.getInt(16)!=16 || b.getShort(20)!=1 || b.getShort(22)!=1
+            || (rate!=16000 && rate!=12000) || b.getInt(28)!=rate*2 || b.getShort(32)!=2 || b.getShort(34)!=16
+            || !waveTag(audio,36,"data") || b.getInt(40)!=audio.length-44)
+            throw new Exception("áudio inválido");
+    }
+    private static boolean waveTag(byte[] data,int offset,String tag) {
+        for(int i=0;i<4;i++) if(data[offset+i]!=(byte)tag.charAt(i)) return false;
+        return true;
+    }
+    private JSONObject sendVoice(String id,Object value) throws Exception {
+        if(!(value instanceof byte[])) throw new Exception("áudio inválido");
+        byte[] audio=(byte[])value;
+        validateVoice(audio);
+        return sendAttachment(id,"Áudio.wav","audio/wav",null,audio);
+    }
+    private JSONObject previewVoice(String id,String message) throws Exception {
+        JSONObject c=contact(id); JSONArray list=c.getJSONArray("messages"); JSONObject found=null;
+        for(int i=0;i<list.length();i++) {
+            JSONObject m=list.getJSONObject(i);
+            if("attachment".equals(m.optString("type")) && message.equals(m.optString("id"))) { found=m; break; }
+        }
+        if(found==null || !"audio/wav".equals(found.optString("mime"))) throw new Exception("áudio indisponível");
+        long size=found.getLong("size");
+        if(size<46 || size>VOICE_LIMIT) throw new Exception("áudio inválido");
+        byte[] audio=new byte[(int)size]; int written=0;
+        try {
+            for(int i=0;i<partCount(size);i++) {
+                byte[] chunk=attachments.get(id,message,i);
+                try {
+                    int expected=(int)Math.min(AttachmentStore.CHUNK,size-written);
+                    if(chunk.length!=expected) throw new Exception("áudio inválido");
+                    System.arraycopy(chunk,0,audio,written,chunk.length); written+=chunk.length;
+                } finally { java.util.Arrays.fill(chunk,(byte)0); }
+            }
+            validateVoice(audio);
+            return okay().put("audio",audio);
+        } catch(Exception failure) { java.util.Arrays.fill(audio,(byte)0); throw failure; }
     }
     private JSONObject saveAttachment(String id,String message,String uri) throws Exception {
         JSONObject c=contact(id); JSONArray list=c.getJSONArray("messages"); JSONObject found=null;

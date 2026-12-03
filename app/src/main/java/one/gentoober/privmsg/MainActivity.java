@@ -13,6 +13,8 @@ import android.content.ClipboardManager;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.media.MediaDataSource;
+import android.media.MediaPlayer;
 import android.provider.OpenableColumns;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -57,7 +59,7 @@ public final class MainActivity extends Activity {
     private static final int SENT = 0xFF4A2A84;
     private static final int RECEIVED = 0xFF1F1B29;
     private static final int NOTIFICATION_PERMISSION = 41;
-    private static final int PICK_ATTACHMENT = 42, SAVE_ATTACHMENT = 43;
+    private static final int PICK_ATTACHMENT = 42, SAVE_ATTACHMENT = 43, RECORD_VOICE = 44;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private PrivmsgBackend backend;
@@ -68,7 +70,7 @@ public final class MainActivity extends Activity {
     private TextView conversationTitle, conversationAvatar, stateLabel;
     private Button sendButton, verifyButton, attachButton;
     private EditText composer;
-    private String conversation, pendingRelation, pendingAttachment, replyingTo;
+    private String conversation, pendingRelation, pendingAttachment, replyingTo, voicePermissionRelation;
     private JSONObject currentConversation;
     private JSONObject pendingHomeStatus;
     // Only the last rendered snapshot is retained. State and controls are
@@ -80,6 +82,11 @@ public final class MainActivity extends Activity {
     private boolean destroyed, inFlightPoll, enableAfterPermission, scrollToLatest, homeMenuOpen, inviteUsedNoticeShown;
     private boolean renderedEnglish;
     private Dialog progress;
+    private CardDialog voiceDialog;
+    private VoiceRecording voiceRecording;
+    private byte[] voiceData, playbackOwned;
+    private MediaPlayer voicePlayer;
+    private boolean voiceSending, activityVisible;
 
     private interface Result { void accept(JSONObject value); }
     private String tr(String value) { return AppLanguage.tr(this, value); }
@@ -180,6 +187,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onResume() {
         super.onResume();
+        activityVisible = true;
         ScreenCaptureSettings.apply(this, getWindow());
         boolean english = AppLanguage.english(this);
         if (english != renderedEnglish) {
@@ -207,10 +215,10 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(poll);
         main.postDelayed(poll, 5000);
     }
-    @Override public void onPause() { main.removeCallbacks(poll); super.onPause(); }
-    @Override public void onDestroy() { destroyed = true; if (progress != null) { progress.dismiss(); progress = null; } main.removeCallbacksAndMessages(null); worker.shutdownNow(); super.onDestroy(); }
+    @Override public void onPause() { activityVisible = false; main.removeCallbacks(poll); closeVoice(); super.onPause(); }
+    @Override public void onDestroy() { closeVoice(); destroyed = true; if (progress != null) { progress.dismiss(); progress = null; } main.removeCallbacksAndMessages(null); worker.shutdownNow(); super.onDestroy(); }
     @Override public void onBackPressed() {
-        if (conversation != null) { conversation = null; loadHome(); } else super.onBackPressed();
+        if (conversation != null) { closeVoice(); conversation = null; loadHome(); } else super.onBackPressed();
     }
     private int dp(int n) { return (int) (n * getResources().getDisplayMetrics().density + .5f); }
     static void applyContentInsets(View content) {
@@ -685,7 +693,7 @@ public final class MainActivity extends Activity {
         replyingTo = null; scrollToLatest = true;
         LinearLayout screen = screen();
         LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL); top.setBackgroundColor(BAR);
-        top.addView(action("←", () -> { conversation = null; loadHome(); }), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        top.addView(action("←", () -> { closeVoice(); conversation = null; loadHome(); }), new LinearLayout.LayoutParams(dp(48), dp(48)));
         conversationAvatar = avatar("?", 40);
         LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(40), dp(40));
         avatarParams.setMargins(0, 0, dp(12), 0); top.addView(conversationAvatar, avatarParams);
@@ -770,12 +778,141 @@ public final class MainActivity extends Activity {
         if (conversation == null) return;
         showDialog(new CardBuilder().setTitle(tr("Enviar arquivo"))
             .setMessage(tr("Escolha um arquivo, áudio ou vídeo de até 50 MiB. Para enviar e receber arquivos, as duas pessoas precisam usar a versão atualizada do Privmsg. A transferência pelo Tor pode demorar e exige os dois aplicativos conectados."))
-            .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Escolher"), (d, w) -> {
+            .setNegativeButton(tr("Cancelar"), null).setNeutralButton(tr("Gravar áudio"), (d, w) -> requestVoice()).setPositiveButton(tr("Escolher"), (d, w) -> {
                 pendingRelation = conversation; pendingAttachment = null;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
                 try { startActivityForResult(pick, PICK_ATTACHMENT); }
                 catch (RuntimeException e) { alert(tr("Seletor indisponível"), tr("Não foi possível escolher um arquivo neste aparelho.")); }
             }).create());
+    }
+    private void requestVoice() {
+        if (conversation == null || voiceSending || voiceDialog != null) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            voicePermissionRelation = conversation;
+            try { requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, RECORD_VOICE); }
+            catch (RuntimeException error) {
+                voicePermissionRelation = null;
+                alert(tr("Microfone desativado"), tr("Permita o acesso ao microfone nas configurações do Android para gravar áudios."));
+            }
+        } else showVoiceRecorder();
+    }
+    private void showVoiceRecorder() {
+        if (conversation == null) return;
+        final String relation = conversation;
+        LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
+        TextView status = text(tr("Toque em Iniciar para gravar até 2 minutos."), 15, MUTED, false);
+        body.addView(status);
+        CheckBox distorted = new CheckBox(this); distorted.setText(tr("Voz distorcida")); distorted.setTextColor(FG);
+        body.addView(distorted);
+        TextView explanation = text(tr("A voz fica mais grave e lenta. A distorção não garante anonimato."), 13, MUTED, false);
+        body.addView(explanation);
+        CardDialog dialog = new CardBuilder().setTitle(tr("Gravar áudio")).setView(body)
+            .setNegativeButton(tr("Cancelar"), null).setNeutralButton(tr("Ouvir"), null)
+            .setPositiveButton(tr("Iniciar"), null).create();
+        voiceDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (voiceDialog != dialog) return;
+            voiceDialog = null;
+            discardVoice();
+        });
+        showDialog(dialog);
+        Button action = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+        Button preview = dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+        preview.setEnabled(false);
+        preview.setOnClickListener(v -> { if (voiceData != null) playVoice(voiceData, false); });
+        action.setOnClickListener(v -> {
+            if (voiceRecording == null && voiceData == null) {
+                try {
+                    voiceRecording = new VoiceRecording(() -> main.post(() -> {
+                        if (voiceDialog == dialog && voiceRecording != null) finishVoice(dialog, status, distorted, action, preview);
+                    }));
+                    distorted.setEnabled(false); status.setText(tr("Gravando…")); action.setText(tr("Parar"));
+                } catch (RuntimeException error) {
+                    alert(tr("Não foi possível gravar"), tr("Verifique a permissão do microfone e tente novamente."));
+                }
+            } else if (voiceRecording != null) finishVoice(dialog, status, distorted, action, preview);
+            else if (voiceData != null && relation.equals(conversation)) {
+                stopVoicePlayer(); voiceSending = true; dialog.setCancelable(false);
+                action.setEnabled(false); preview.setEnabled(false); dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setEnabled(false);
+                JSONObject input = args("relation", relation);
+                try { input.put("audio", voiceData); } catch (Exception impossible) { voiceSending = false; dialog.dismiss(); return; }
+                call("send_voice", input, value -> {
+                    voiceSending = false;
+                    if (value != null) {
+                        dialog.dismiss();
+                        if (voiceData != null) { java.util.Arrays.fill(voiceData, (byte) 0); voiceData = null; }
+                        if (relation.equals(conversation)) { scrollToLatest = true; refreshConversation(); }
+                    } else if (dialog.isShowing()) {
+                        dialog.setCancelable(true); action.setEnabled(true); preview.setEnabled(true);
+                        dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setEnabled(true);
+                    } else if (voiceData != null) { java.util.Arrays.fill(voiceData, (byte) 0); voiceData = null; }
+                }, false);
+            }
+        });
+    }
+    private void finishVoice(CardDialog dialog, TextView status, CheckBox distorted, Button action, Button preview) {
+        VoiceRecording recording = voiceRecording; voiceRecording = null;
+        try {
+            voiceData = recording.finish(distorted.isChecked());
+            status.setText(tr("Áudio pronto para envio.")); action.setText(tr("Enviar")); preview.setEnabled(true);
+        } catch (RuntimeException error) {
+            recording.cancel(); dialog.dismiss();
+            alert(tr("Não foi possível gravar"), tr("Verifique a permissão do microfone e tente novamente."));
+        }
+    }
+    private void closeVoice() {
+        CardDialog dialog = voiceDialog; voiceDialog = null;
+        discardVoice();
+        if (dialog != null) dialog.dismiss();
+    }
+    private void discardVoice() {
+        stopVoicePlayer();
+        VoiceRecording recording = voiceRecording; voiceRecording = null;
+        if (recording != null) recording.cancel();
+        if (!voiceSending && voiceData != null) { java.util.Arrays.fill(voiceData, (byte) 0); voiceData = null; }
+    }
+    private void playVoiceMessage(String message) {
+        final String relation = conversation;
+        if (relation == null) return;
+        JSONObject input = args("relation", relation);
+        try { input.put("message", message); } catch (Exception impossible) { return; }
+        call("preview_voice", input, value -> {
+            if (value == null) return;
+            Object data = value.opt("audio");
+            if (!(data instanceof byte[])) return;
+            if (!activityVisible || !relation.equals(conversation)) { java.util.Arrays.fill((byte[]) data, (byte) 0); return; }
+            playVoice((byte[]) data, true);
+        }, false);
+    }
+    private void playVoice(byte[] data, boolean owned) {
+        stopVoicePlayer();
+        if (owned) playbackOwned = data;
+        try {
+            MediaPlayer player = new MediaPlayer(); voicePlayer = player;
+            player.setDataSource(new MediaDataSource() {
+                @Override public int readAt(long position, byte[] buffer, int offset, int size) {
+                    if (position >= data.length) return -1;
+                    int count = Math.min(size, data.length - (int) position);
+                    System.arraycopy(data, (int) position, buffer, offset, count); return count;
+                }
+                @Override public long getSize() { return data.length; }
+                @Override public void close() { }
+            });
+            player.setOnPreparedListener(p -> { if (voicePlayer == p) p.start(); });
+            player.setOnCompletionListener(p -> { if (voicePlayer == p) stopVoicePlayer(); });
+            player.setOnErrorListener((p, what, extra) -> {
+                if (voicePlayer == p) { stopVoicePlayer(); alert(tr("Não foi possível concluir"), tr("Não foi possível reproduzir o áudio.")); }
+                return true;
+            });
+            player.prepareAsync();
+        } catch (Exception error) {
+            stopVoicePlayer(); alert(tr("Não foi possível concluir"), tr("Não foi possível reproduzir o áudio."));
+        }
+    }
+    private void stopVoicePlayer() {
+        MediaPlayer player = voicePlayer; voicePlayer = null;
+        if (player != null) try { player.release(); } catch (RuntimeException ignored) { }
+        if (playbackOwned != null) { java.util.Arrays.fill(playbackOwned, (byte) 0); playbackOwned = null; }
     }
     private void saveAttachment(String id, String name, String mime) {
         if (conversation == null) return;
@@ -844,6 +981,17 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == RECORD_VOICE) {
+            String requestedRelation = voicePermissionRelation; voicePermissionRelation = null;
+            if (requestedRelation == null || !requestedRelation.equals(conversation)) return;
+            boolean granted = permissions.length > 0 && results.length > 0
+                    && Manifest.permission.RECORD_AUDIO.equals(permissions[0])
+                    && results[0] == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            if (granted && attachButton != null && attachButton.isEnabled()) showVoiceRecorder();
+            else if (!granted) alert(tr("Microfone desativado"), tr("Permita o acesso ao microfone nas configurações do Android para gravar áudios."));
+            return;
+        }
         if (request != NOTIFICATION_PERMISSION) return;
         boolean enable = enableAfterPermission;
         enableAfterPermission = false;
@@ -1031,6 +1179,10 @@ public final class MainActivity extends Activity {
                     final String attachmentId = item.optString("id");
                     final String attachmentName = safeName(item.optString("name", tr("arquivo")));
                     final String attachmentMime = safeMime(item.optString("mime", "application/octet-stream"));
+                    if ("audio/wav".equals(attachmentMime)) {
+                        Button play = new Button(this); play.setAllCaps(false); play.setText(tr("Ouvir"));
+                        play.setOnClickListener(v -> playVoiceMessage(attachmentId)); card.addView(play);
+                    }
                     Button save = new Button(this); save.setAllCaps(false); save.setText(tr("Salvar arquivo"));
                     save.setOnClickListener(v -> saveAttachment(attachmentId, attachmentName, attachmentMime));
                     card.addView(save);
