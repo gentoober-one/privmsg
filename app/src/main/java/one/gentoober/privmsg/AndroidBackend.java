@@ -708,12 +708,32 @@ public final class AndroidBackend implements PrivmsgBackend {
     private boolean hasPendingWork(JSONObject c) {
         if(c.optBoolean("invite_expired") || c.optBoolean("join_rejected")) return false;
         if (acceptancePending(c) || c.optBoolean("local_verified") && !c.optBoolean("peer_notified")) return true;
+        if (verifiedForTraffic(c) && (c.has("pending_nickname_update") || isLegacyAnonymous(c.optString("local_nickname")))) return true;
         JSONArray messages=c.optJSONArray("messages");
         if (messages!=null) for(int i=0;i<messages.length();i++) {
             JSONObject m=messages.optJSONObject(i);
             if (m!=null && pending(m)) return true;
         }
         return false;
+    }
+    private static boolean isLegacyAnonymous(String name) {
+        return name != null && name.matches("Anônimo [0-9a-f]{8}");
+    }
+
+    // The state created before 0.7.3 did not retain the anonymous choice.
+    // A name matching its generated format is therefore the only available hint.
+    private synchronized JSONObject prepareNicknameMigration(String id) throws Exception {
+        JSONObject c=contact(id);
+        if(c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optBoolean("invite_expired")
+                || !verifiedForTraffic(c)) return new JSONObject(c.toString());
+        String old=c.optString("local_nickname","");
+        if(isLegacyAnonymous(old) && !c.has("pending_nickname_update")) {
+            String nickname=requestedNickname(new JSONObject().put("anonymous",true));
+            c.put("pending_nickname_update",new JSONObject().put("id",randomId()).put("old",old).put("nickname",nickname));
+            c.put("local_nickname",nickname);
+            save();
+        }
+        return new JSONObject(c.toString());
     }
     private boolean expireAcceptance(JSONObject c) throws Exception {
         if(!((c.has("accept_token") && c.optLong("accept_expires")<=now())
@@ -759,6 +779,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             c=contact(id);
             if(c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optBoolean("invite_expired") || c.optBoolean("join_rejected")) return;
             if(expireAcceptance(c)) return;
+            c=prepareNicknameMigration(id);
             network=activate(id);
             // activate waits outside this monitor while Tor starts. Another
             // callback can reload or change state in that interval.
@@ -839,6 +860,8 @@ public final class AndroidBackend implements PrivmsgBackend {
             }
         }
         if(!c.optBoolean("local_verified") || !c.optBoolean("peer_verified")) return;
+        c=prepareNicknameMigration(id);
+        if(!verifiedForTraffic(c)) return;
         JSONArray list=c.getJSONArray("messages");
         java.util.List<DeliveryUpdate> delivered=new java.util.ArrayList<>();
         try { for(int i=0;i<list.length();i++) {
@@ -873,6 +896,42 @@ public final class AndroidBackend implements PrivmsgBackend {
             // failed commit reloads the durable state in save(); the queue is
             // then retried without fabricating delivery.
             flushDeliveries(id,c,delivered);
+        }
+        JSONObject update=c.optJSONObject("pending_nickname_update");
+        long retryAt=update==null ? 0 : update.optLong("retry_after",0), time=now();
+        if(update!=null && (retryAt<=time || retryAt>time+60)) {
+            synchronized(this) {
+                JSONObject current=contact(id), pending=current.optJSONObject("pending_nickname_update");
+                if(current.optBoolean("blocked") || current.optBoolean("key_changed") || !verifiedForTraffic(current)
+                        || pending==null || !update.getString("id").equals(pending.optString("id"))
+                        || !c.getString("local_fpr").equals(current.optString("local_fpr"))
+                        || !c.getString("peer_fpr").equals(current.optString("peer_fpr"))
+                        || !c.getString("peer_onion").equals(current.optString("peer_onion"))) return;
+                // Older peers do not recognize this type. Limit retries even
+                // when ordinary messages repeatedly schedule the delivery worker.
+                pending.put("retry_after",now()+60);
+                save();
+            }
+            JSONObject announcement=envelope(id,c,"nickname_update").put("id",update.getString("id"))
+                .put("old",update.getString("old")).put("nickname",update.getString("nickname"));
+            byte[] cipher=g.seal(announcement,c.getString("local_fpr"),c.getString("peer_fpr"));
+            JSONObject packet=new JSONObject().put("kind","message").put("payload",b64(cipher));
+            JSONObject response=object(network.send(c.getString("peer_onion"),bytes(packet)));
+            JSONObject ack=g.open(un64(response.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,Collections.singleton("ack"),version);
+            if(!update.getString("id").equals(ack.optString("reference"))) throw new Exception("recibo inválido");
+            synchronized(this) {
+                JSONObject current=contact(id), pending=current.optJSONObject("pending_nickname_update");
+                if(!current.optBoolean("blocked") && !current.optBoolean("key_changed") && verifiedForTraffic(current)
+                        && c.getString("local_fpr").equals(current.optString("local_fpr"))
+                        && c.getString("peer_fpr").equals(current.optString("peer_fpr"))
+                        && c.getString("peer_onion").equals(current.optString("peer_onion"))
+                        && pending!=null && update.getString("id").equals(pending.optString("id"))
+                        && update.getString("old").equals(pending.optString("old"))
+                        && update.getString("nickname").equals(pending.optString("nickname"))) {
+                    current.remove("pending_nickname_update");
+                    save();
+                }
+            }
         }
     }
     // Reject invalid and oversized input before looking up or invoking GnuPG.
@@ -949,7 +1008,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             if(!gate.allow(System.nanoTime())) throw new Exception("tentativas temporariamente limitadas");
             peer=c.getString("peer_fpr"); local=c.getString("local_fpr"); version=protocolVersion(c); g=pgp(id);
         }
-        Set<String> types=new HashSet<>(); types.add("confirm"); types.add("text"); types.add("attachment_part");
+        Set<String> types=new HashSet<>(); types.add("confirm"); types.add("text"); types.add("attachment_part"); types.add("nickname_update");
         // Verify expensive GnuPG work outside the state monitor.  No plaintext
         // is committed until the currently pinned identity is checked again.
         final JSONObject msg;
@@ -966,6 +1025,21 @@ public final class AndroidBackend implements PrivmsgBackend {
                 // device has received the authenticated join receipt.
                 boolean confirmed = c.optBoolean("local_verified") && !acceptancePending(c);
                 reply=envelope(id,c,"confirm_ack").put("reference",msg.getString("id")).put("confirmed",confirmed);
+            } else if("nickname_update".equals(msg.getString("type"))) {
+                if(!verifiedForTraffic(c)) throw new Exception("contato não verificado");
+                String old=msg.optString("old",""), nickname=signedNickname(msg), updateId=msg.getString("id");
+                if(!isLegacyAnonymous(old) || nickname==null || !nickname.matches("[A-Z][a-z]+[A-Z][a-z]+")) throw new Exception("apelido inválido");
+                JSONObject last=c.optJSONObject("last_nickname_update");
+                boolean duplicate=last!=null && updateId.equals(last.optString("id"))
+                    && old.equals(last.optString("old")) && nickname.equals(last.optString("nickname"));
+                if(!duplicate) {
+                    if(!old.equals(c.optString("peer_nickname",""))) throw new Exception("apelido divergente");
+                    if(!c.has("invite_expires") && old.equals(c.optString("alias",""))) c.put("alias",nickname);
+                    c.put("peer_nickname",nickname);
+                    c.put("last_nickname_update",new JSONObject().put("id",updateId).put("old",old).put("nickname",nickname));
+                    save();
+                }
+                reply=envelope(id,c,"ack").put("reference",updateId);
             } else if("attachment_part".equals(msg.getString("type"))) {
                 expirePartialAttachments();
                 if(!verifiedForTraffic(c)) throw new Exception("contato não verificado");

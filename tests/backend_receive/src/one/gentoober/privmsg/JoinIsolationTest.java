@@ -28,10 +28,11 @@ public final class JoinIsolationTest {
             return new JSONObject().put("kind","join").put("public_key",Base64.getUrlEncoder().encodeToString(pub))
                 .put("payload",Base64.getUrlEncoder().encodeToString(cipher)).toString().getBytes(StandardCharsets.UTF_8);
         }
-        void verify(byte[] response,String relation,String local,int msgId)throws Exception {
+        String verify(byte[] response,String relation,String local,int msgId)throws Exception {
             byte[] payload=Base64.getUrlDecoder().decode(new JSONObject(new String(response,StandardCharsets.UTF_8)).getString("payload"));
-            JSONObject ack=g.open(payload,local,fpr,relation,Collections.singleton("joined"));
+            JSONObject ack=g.open(payload,local,fpr,relation,new HashSet<>(Arrays.asList("joined","join_rejected")));
             check(id(msgId).equals(ack.getString("reference")),"referência incorreta");
+            return ack.getString("type");
         }
     }
     public static void main(String[] args)throws Exception {
@@ -72,14 +73,16 @@ public final class JoinIsolationTest {
         byte[] rp=null,rq=null;
         try{rp=fp.get(90,TimeUnit.SECONDS);}catch(ExecutionException expected){}
         try{rq=fq.get(90,TimeUnit.SECONDS);}catch(ExecutionException expected){}
-        check((rp==null)!=(rq==null),"não houve exatamente um aceite");
-        Peer winner=rp!=null?p:q; byte[] frame=rp!=null?frameP:frameQ, rejectedFrame=rp!=null?frameQ:frameP; int number=rp!=null?3:4;
-        winner.verify(rp!=null?rp:rq,relation,local,number);
+        check(rp!=null && rq!=null,"resposta autenticada ausente");
+        String typeP=p.verify(rp,relation,local,3), typeQ=q.verify(rq,relation,local,4);
+        check(("joined".equals(typeP) && "join_rejected".equals(typeQ)) || ("join_rejected".equals(typeP) && "joined".equals(typeQ)),"não houve exatamente um aceite e uma recusa autenticada");
+        boolean pWon="joined".equals(typeP);
+        Peer winner=pWon?p:q, loser=pWon?q:p; byte[] frame=pWon?frameP:frameQ, rejectedFrame=pWon?frameQ:frameP; int number=pWon?3:4, rejectedNumber=pWon?4:3;
         check(winner.fpr.equals(ReceiveRaceTest.state(receiver).getJSONObject("contacts").getJSONObject(relation).getString("peer_fpr")),"fingerprint fixada incorreta");
         byte[] committed=exportAll(engine);
-        BackendTest.reject(()->ReceiveRaceTest.receive(receiver,relation,rejectedFrame),"segundo aceite aprovado");
+        check("join_rejected".equals(loser.verify(ReceiveRaceTest.receive(receiver,relation,rejectedFrame),relation,local,rejectedNumber)),"segundo aceite aprovado");
         check(Arrays.equals(committed,exportAll(engine)),"segundo aceite poluiu chaveiro");
-        winner.verify(ReceiveRaceTest.receive(receiver,relation,frame),relation,local,number);
+        check("joined".equals(winner.verify(ReceiveRaceTest.receive(receiver,relation,frame),relation,local,number)),"duplicata não confirmou aceite original");
         check(Arrays.equals(committed,exportAll(engine)),"duplicata alterou chaveiro");
         for(File f:rc.getFilesDir().listFiles()) check(!f.getName().startsWith("join-keybox-"),"chaveiro temporário não removido");
         threads.shutdownNow();System.out.println("PASS: joins adulterados não poluem chaveiro; um aceite concorrente e reenvio idempotente");
