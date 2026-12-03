@@ -43,10 +43,23 @@ public class OpenPgpTest {
         byte[] signed = a.sign("teste".getBytes(StandardCharsets.UTF_8), af);
         check(Arrays.equals(b.verifySigned(signed, af), "teste".getBytes(StandardCharsets.UTF_8)));
         reject(() -> b.verifySigned(signed, cf));
+        // Warm cache: a signature verification launches one GPG process, rather
+        // than an additional list process; failed imports must invalidate it.
+        check(Arrays.equals(b.verifySigned(signed, af), "teste".getBytes(StandardCharsets.UTF_8)));
+        int count = gb.processCount;
+        check(Arrays.equals(b.verifySigned(signed, af), "teste".getBytes(StandardCharsets.UTF_8)));
+        check(gb.processCount - count == 1);
+        reject(() -> b.importPublic(ck, af));
+        count = gb.processCount;
+        check(Arrays.equals(b.verifySigned(signed, af), "teste".getBytes(StandardCharsets.UTF_8)));
+        check(gb.processCount - count == 2);
         String rel = "a".repeat(64);
         JSONObject msg = new JSONObject().put("v", 1).put("conversation", rel).put("id", "b".repeat(64))
                 .put("sender", af).put("recipient", bf).put("type", "text").put("text", "segredo");
         byte[] cipher = a.seal(msg, af, bf);
+        int sealCount = ga.processCount;
+        a.seal(msg, af, bf);
+        check(ga.processCount - sealCount == 1);
         check("segredo".equals(b.open(cipher, af, bf, rel, Collections.singleton("text")).getString("text")));
         reject(() -> b.open(cipher, af, bf, "c".repeat(64), Collections.singleton("text")));
         reject(() -> b.open(cipher, af, bf, rel, Collections.singleton("ack")));
@@ -117,7 +130,8 @@ public class OpenPgpTest {
         check(shortFpr != null && shortFpr.matches("[A-F0-9]{40}"));
         check(shortEngine.run(Arrays.asList("--pinentry-mode", "loopback", "--passphrase", "", "--quick-add-key",
                 shortFpr, "cv25519", "encrypt", "1d"), new byte[0], 65536).exitCode == 0);
-        OpenPgp shortPgp = new OpenPgp(shortEngine);
+        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis());
+        OpenPgp shortPgp = new OpenPgp(shortEngine, clock::get);
         shortPgp.importPublic(ak);
         a.importPublic(shortPgp.exportPublic(shortFpr));
         final String receiver = shortFpr;
@@ -125,10 +139,49 @@ public class OpenPgpTest {
         byte[] shortCipher = a.seal(shortMsg, af, receiver);
         check("segredo".equals(shortPgp.open(shortCipher, af, receiver, rel, Collections.singleton("text")).getString("text")));
         shortEngine.fakeTime = Long.toString(System.currentTimeMillis() / 1000L + 2 * 86400L);
+        clock.set(Long.parseLong(shortEngine.fakeTime) * 1000L);
         shortEngine.decryptionAttempted = false;
         reject(() -> shortPgp.open(shortCipher, af, receiver, rel, Collections.singleton("text")));
         check(!shortEngine.decryptionAttempted);
         shortEngine.fakeTime = null;
+        clock.set(System.currentTimeMillis());
+        // Decryption itself does not reject a revoked recipient: the adapter
+        // must recheck that primary even if it was just cached.
+        check("segredo".equals(shortPgp.open(shortCipher, af, receiver, rel, Collections.singleton("text")).getString("text")));
+        String localRev = Files.readString(root.resolve("short").resolve("openpgp-revocs.d").resolve(receiver + ".rev"));
+        int localRevStart = localRev.indexOf(":-----BEGIN PGP PUBLIC KEY BLOCK-----");
+        check(localRevStart >= 0);
+        check(shortEngine.run(Arrays.asList("--import"), localRev.substring(localRevStart + 1).getBytes(StandardCharsets.US_ASCII), 65536).exitCode == 0);
+        shortEngine.decryptionAttempted = false;
+        reject(() -> shortPgp.open(shortCipher, af, receiver, rel, Collections.singleton("text")));
+        check(!shortEngine.decryptionAttempted);
+        // A still-valid primary key with an expired encryption subkey must not
+        // accept new messages, even when that primary is cached.
+        GpgEngine se = new GpgEngine(root.resolve("sub-expiry").toString());
+        GpgEngine.Result seCreate = se.run(Arrays.asList("--pinentry-mode", "loopback", "--passphrase", "",
+                "--quick-generate-key", "Subchave Curta", "ed25519", "sign", "1y"), new byte[0], 65536);
+        check(seCreate.exitCode == 0);
+        String sef = null;
+        for (String line : seCreate.status.split("\\n"))
+            if (line.startsWith("[GNUPG:] KEY_CREATED ")) sef = line.split(" +")[3];
+        check(sef != null);
+        check(se.run(Arrays.asList("--pinentry-mode", "loopback", "--passphrase", "", "--quick-add-key",
+                sef, "cv25519", "encrypt", "1d"), new byte[0], 65536).exitCode == 0);
+        byte[] sePublic = se.run(Arrays.asList("--export", sef), new byte[0], 65536).stdout;
+        a.importPublic(sePublic);
+        final String subReceiver = sef;
+        JSONObject subMsg = new JSONObject(msg.toString()).put("recipient", subReceiver);
+        a.seal(subMsg, af, subReceiver);
+        ga.fakeTime = Long.toString(System.currentTimeMillis() / 1000L + 2 * 86400L);
+        reject(() -> a.seal(subMsg, af, subReceiver));
+        ga.fakeTime = null;
+        // Importing a revocation outside the adapter simulates an updated
+        // keyring while the public-key validity entry is cached.
+        String seRev = Files.readString(root.resolve("sub-expiry").resolve("openpgp-revocs.d").resolve(sef + ".rev"));
+        int revStart = seRev.indexOf(":-----BEGIN PGP PUBLIC KEY BLOCK-----");
+        check(revStart >= 0);
+        check(ga.run(Arrays.asList("--import"), seRev.substring(revStart + 1).getBytes(StandardCharsets.US_ASCII), 65536).exitCode == 0);
+        reject(() -> a.seal(subMsg, af, subReceiver));
         // A good signing subkey must be linked by VALIDSIG to the pinned primary key.
         GpgEngine.Result addSubkey = ga.run(Arrays.asList("--pinentry-mode", "loopback", "--passphrase", "",
                 "--quick-add-key", af, "ed25519", "sign", "1y"), new byte[0], 65536);
@@ -139,9 +192,11 @@ public class OpenPgpTest {
         }
         check(subkey != null && subkey.matches("[A-F0-9]{40}"));
         b.importPublic(a.exportPublic(af), af);
+        int afterImport = gb.processCount;
         byte[] subSigned = ga.run(Arrays.asList("--local-user", subkey + "!", "--sign"),
                 "subchave".getBytes(StandardCharsets.UTF_8), 131072).stdout;
         check(Arrays.equals(b.verifySigned(subSigned, af), "subchave".getBytes(StandardCharsets.UTF_8)));
+        check(gb.processCount - afterImport == 2);
         // Revocation is a public key update. It must suspend acceptance even for an older valid signature.
         String revocation = Files.readString(root.resolve("a").resolve("openpgp-revocs.d").resolve(af + ".rev"));
         int start = revocation.indexOf(":-----BEGIN PGP PUBLIC KEY BLOCK-----");

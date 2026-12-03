@@ -53,7 +53,12 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     private void save() throws Exception { try { store.save(state); } catch (Exception e) { state = store.load(); throw e; } }
     private void syncPersistence() throws Exception { attachments.sync(); store.sync(); }
-    private OpenPgp pgp(String id) throws Exception { return new OpenPgp(new GpgEngine(context,id)); }
+    private final java.util.Map<String, OpenPgp> keyrings = new java.util.HashMap<>();
+    private synchronized OpenPgp pgp(String id) throws Exception {
+        OpenPgp keyring = keyrings.get(id);
+        if (keyring == null) { keyring = new OpenPgp(new GpgEngine(context,id)); keyrings.put(id, keyring); }
+        return keyring;
+    }
     private static String alias(JSONObject args) throws Exception {
         String a = args.getString("alias").trim();
         if (a.isEmpty() || a.length() > 80) throw new Exception("apelido inválido"); return a;
@@ -205,7 +210,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             JSONObject current=contacts().optJSONObject(id);
             if (current != null) { current.put("blocked",true); save(); }
             closeAllConnections();
-            try { GpgEngine.deleteRelation(context,id); ArtiBackend.deleteRelation(context,id); contacts().remove(id); save(); }
+            try { keyrings.remove(id); GpgEngine.deleteRelation(context,id); ArtiBackend.deleteRelation(context,id); contacts().remove(id); save(); }
             catch(Exception cleanup) { /* Keep blocked state for explicit cleanup. */ }
             finally { restartOtherConnections(id); }
             throw e;
@@ -247,7 +252,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             JSONObject current=contacts().optJSONObject(id);
             if (current != null) { current.put("blocked",true); save(); }
             closeAllConnections();
-            try { GpgEngine.deleteRelation(context,id); ArtiBackend.deleteRelation(context,id); contacts().remove(id); save(); }
+            try { keyrings.remove(id); GpgEngine.deleteRelation(context,id); ArtiBackend.deleteRelation(context,id); contacts().remove(id); save(); }
             catch(Exception cleanup) { /* Keep blocked state for explicit cleanup. */ }
             finally { restartOtherConnections(id); }
             throw e;
@@ -355,6 +360,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         contact(id).put("blocked",true); save();
         closeAllConnections();
         try {
+            keyrings.remove(id);
             GpgEngine.deleteRelation(context,id);
             ArtiBackend.deleteRelation(context,id);
             JSONObject ended=state.optJSONObject("ended"); if(ended==null){ ended=new JSONObject(); state.put("ended",ended); }

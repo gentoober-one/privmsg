@@ -10,13 +10,34 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Adaptador de processo GnuPG: não registra nem grava entrada e saída em claro.
  * A disponibilidade dos executáveis e a correção dos fluxos devem ser verificadas no aparelho.
  */
 public final class GpgEngine {
     private static final Object LOCK = new Object();
+    // Cada processo reserva três trabalhadores antes de abrir seus pipes. Isso
+    // também continua seguro quando relações diferentes rodarem em paralelo.
+    private static final int MAX_PROCESSES = 8;
+    private static final Semaphore PROCESS_SLOTS = new Semaphore(MAX_PROCESSES, true);
+    private static final ExecutorService IO = Executors.newFixedThreadPool(MAX_PROCESSES * 3,
+        new ThreadFactory() {
+            public Thread newThread(Runnable task) {
+                Thread thread = new Thread(task, "gpg-io");
+                thread.setDaemon(true);
+                return thread;
+            }
+        });
     private static final int INPUT_MAX = 512 * 1024;
     private static final int STATUS_MAX = 128 * 1024;
     private static final long TIMEOUT_MS = 60000;
@@ -78,41 +99,88 @@ public final class GpgEngine {
         // ELF binaries carry RUNPATH=$ORIGIN; a forced library path can break Android native bridges.
         pb.environment().remove("LD_LIBRARY_PATH");
         pb.environment().put("LC_ALL", "C");
-        final Process process = pb.start();
-        final AtomicBoolean failed = new AtomicBoolean(false);
-        final Sink out = new Sink(process.getInputStream(), outputLimit, process, failed);
-        final Sink err = new Sink(process.getErrorStream(), STATUS_MAX, process, failed);
-        Thread stdoutThread = new Thread(out, "gpg-out");
-        Thread stderrThread = new Thread(err, "gpg-status");
-        Thread stdinThread = new Thread(new Runnable() {
-            public void run() {
-                try (OutputStream stream = process.getOutputStream()) { stream.write(input); }
-                catch (IOException e) { failed.set(true); }
-            }
-        }, "gpg-in");
-        stdoutThread.start(); stderrThread.start(); stdinThread.start();
-        int code;
+        return runProcess(pb, input, outputLimit, TIMEOUT_MS);
+    }
+
+    // Isolado para permitir testar os pipes e o prazo com subprocessos reais no host.
+    static Result runProcess(ProcessBuilder builder, final byte[] input, int outputLimit, long timeoutMs) throws IOException {
+        final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        Process started = null;
+        boolean submitted = false;
+        boolean acquired = false;
+        boolean interrupted = false;
         try {
-            long end = android.os.SystemClock.elapsedRealtime() + TIMEOUT_MS;
-            while (true) {
-                try { code = process.exitValue(); break; }
-                catch (IllegalThreadStateException e) {
-                    if (android.os.SystemClock.elapsedRealtime() >= end) {
-                        process.destroy(); throw new IOException("Tempo limite de GnuPG");
+            if (!PROCESS_SLOTS.tryAcquire(remaining(deadline), TimeUnit.NANOSECONDS))
+                throw new IOException("Tempo limite de GnuPG");
+            acquired = true;
+            started = builder.start();
+            final Process process = started;
+            final AtomicBoolean failed = new AtomicBoolean(false);
+            final Sink out = new Sink(process.getInputStream(), outputLimit, process, failed);
+            final Sink err = new Sink(process.getErrorStream(), STATUS_MAX, process, failed);
+            final AtomicInteger tasks = new AtomicInteger(3);
+            Future<?> stdout = IO.submit(releaseWhenDone(out, tasks));
+            Future<?> stderr = IO.submit(releaseWhenDone(err, tasks));
+            Future<?> stdin = IO.submit(releaseWhenDone(new Runnable() {
+                public void run() {
+                    try (OutputStream stream = process.getOutputStream()) { stream.write(input); }
+                    catch (IOException e) { failed.set(true); }
+                }
+            }, tasks));
+            submitted = true;
+            if (!process.waitFor(remaining(deadline), TimeUnit.NANOSECONDS))
+                throw new TimeoutException();
+            int code = process.exitValue();
+            stdin.get(remaining(deadline), TimeUnit.NANOSECONDS);
+            stdout.get(remaining(deadline), TimeUnit.NANOSECONDS);
+            stderr.get(remaining(deadline), TimeUnit.NANOSECONDS);
+            if (failed.get()) throw new IOException("Falha de comunicação com GnuPG");
+            StringBuilder status = new StringBuilder();
+            for (String line : new String(err.bytes(), StandardCharsets.UTF_8).split("\\r?\\n"))
+                if (line.startsWith("[GNUPG:] ")) status.append(line).append('\n');
+            return new Result(code, out.bytes(), status.toString());
+        } catch (TimeoutException e) {
+            throw new IOException("Tempo limite de GnuPG");
+        } catch (InterruptedException e) {
+            interrupted = true;
+            throw new IOException("Operação interrompida");
+        } catch (ExecutionException e) {
+            throw new IOException("Falha de comunicação com GnuPG");
+        } finally {
+            if (started != null) {
+                // Evite deixar o processo vivo após falha ou interrupção. A espera
+                // é limitada inclusive quando um processo ignora o encerramento.
+                started.destroy();
+                try {
+                    if (!started.waitFor(2, TimeUnit.SECONDS)) {
+                        started.destroyForcibly();
+                        started.waitFor(2, TimeUnit.SECONDS);
                     }
-                    Thread.sleep(20);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                    started.destroyForcibly();
+                    try { started.waitFor(2, TimeUnit.SECONDS); }
+                    catch (InterruptedException ignored) { interrupted = true; }
                 }
             }
-            stdinThread.join(2000); stdoutThread.join(2000); stderrThread.join(2000);
-            if (stdinThread.isAlive() || stdoutThread.isAlive() || stderrThread.isAlive() || failed.get())
-                throw new IOException("Falha de comunicação com GnuPG");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt(); process.destroy(); throw new IOException("Operação interrompida");
-        } finally { process.destroy(); }
-        StringBuilder status = new StringBuilder();
-        for (String line : new String(err.bytes(), StandardCharsets.UTF_8).split("\\r?\\n"))
-            if (line.startsWith("[GNUPG:] ")) status.append(line).append('\n');
-        return new Result(code, out.bytes(), status.toString());
+            if (acquired && !submitted) PROCESS_SLOTS.release();
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    private static long remaining(long deadline) throws TimeoutException {
+        long left = deadline - System.nanoTime();
+        if (left <= 0) throw new TimeoutException();
+        return left;
+    }
+
+    private static Runnable releaseWhenDone(final Runnable task, final AtomicInteger tasks) {
+        return new Runnable() {
+            public void run() {
+                try { task.run(); }
+                finally { if (tasks.decrementAndGet() == 0) PROCESS_SLOTS.release(); }
+            }
+        };
     }
 
     /** Exclui apenas o chaveiro privado dessa relação. Não garante exclusão física. */

@@ -12,14 +12,30 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.LongSupplier;
 import java.util.Set;
 
 /** Envelope OpenPGP; nunca retorna plaintext antes de validar assinatura e contexto. */
 public final class OpenPgp {
     private static final int MAX_KEY = 65536, MAX_MESSAGE = 400 * 1024, MAX_CIPHER = 512 * 1024;
     private static final long MAX_CLOCK_SKEW_SECONDS = 30;
+    private static final long KEY_CACHE_MILLIS = 5000;
     private final GpgEngine engine;
-    public OpenPgp(GpgEngine engine) { if (engine == null) throw new IllegalArgumentException(); this.engine = engine; }
+    private final LongSupplier wallClock;
+    private final Map<String, CachedKey> validKeys = new HashMap<>();
+    private static final class CachedKey {
+        final long checkedAt, expiresAt, monotonicDeadline;
+        CachedKey(long checkedAt, long expiresAt, long monotonicDeadline) {
+            this.checkedAt = checkedAt; this.expiresAt = expiresAt; this.monotonicDeadline = monotonicDeadline;
+        }
+    }
+    public OpenPgp(GpgEngine engine) { this(engine, System::currentTimeMillis); }
+    OpenPgp(GpgEngine engine, LongSupplier wallClock) {
+        if (engine == null || wallClock == null) throw new IllegalArgumentException();
+        this.engine = engine; this.wallClock = wallClock;
+    }
     private static IOException failure() { return new IOException("Operação OpenPGP recusada"); }
     private static String fingerprint(String fpr) throws IOException {
         if (fpr == null || !fpr.matches("(?:[A-F0-9]{40}|[A-F0-9]{64})")) throw failure();
@@ -32,7 +48,11 @@ public final class OpenPgp {
     }
     private static final byte[] EMPTY = new byte[0];
 
-    public String generate() throws IOException {
+    public synchronized String generate() throws IOException {
+        validKeys.clear();
+        try { return generateKey(); } finally { validKeys.clear(); }
+    }
+    private String generateKey() throws IOException {
         // Unique pseudonymous UID prevents collisions when the peer key is already imported.
         // It contains no personal information and is unrelated across relationships.
         byte[] random = new byte[16]; new java.security.SecureRandom().nextBytes(random);
@@ -79,15 +99,37 @@ public final class OpenPgp {
             catch (NumberFormatException e) { throw failure(); }
         }
     }
-    private void usable(String fpr) throws IOException {
+    private synchronized void usable(String fpr) throws IOException {
         fingerprint(fpr);
+        long now = wallClock.getAsLong(), monotonic = System.nanoTime();
+        CachedKey cached = validKeys.get(fpr);
+        if (cached != null && now >= cached.checkedAt && now < cached.expiresAt && monotonic < cached.monotonicDeadline) return;
+        validKeys.remove(fpr);
         GpgEngine.Result r = run(EMPTY, 65536, "--with-colons", "--fixed-list-mode", "--fingerprint", "--list-keys", fpr);
         List<KeyInfo> keys = parseKeys(r.stdout, false);
         if (keys.size() != 1 || !fpr.equals(keys.get(0).fpr)) throw failure();
         checkKey(keys.get(0));
+        // Every subkey expiry also ends the cache entry. GnuPG still chooses an
+        // appropriate usable subkey and verifies the actual signing subkey.
+        long end = now + KEY_CACHE_MILLIS;
+        for (String line : new String(r.stdout, StandardCharsets.UTF_8).split("\\r?\\n")) {
+            String[] fields = line.split(":", -1);
+            if ((fields[0].equals("pub") || fields[0].equals("sub")) && fields.length >= 7 && !fields[6].isEmpty()) {
+                try {
+                    long seconds = Long.parseLong(fields[6]);
+                    if (seconds < 0 || seconds > Long.MAX_VALUE / 1000L) throw failure();
+                    end = Math.min(end, seconds * 1000L);
+                } catch (NumberFormatException e) { throw failure(); }
+            }
+        }
+        if (end > now) validKeys.put(fpr, new CachedKey(now, end, monotonic + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(KEY_CACHE_MILLIS)));
+    }
+    private synchronized void usableFresh(String fpr) throws IOException {
+        validKeys.remove(fpr);
+        usable(fpr);
     }
     public byte[] exportPublic(String fpr) throws IOException {
-        usable(fpr);
+        usableFresh(fpr);
         byte[] data = run(EMPTY, MAX_KEY, "--export", fpr).stdout;
         if (data.length == 0) throw failure();
         return data;
@@ -121,13 +163,16 @@ public final class OpenPgp {
         }
     }
     /** expected may be null only for a new, unverified relation; compare and pin after independent verification. */
-    public String importPublic(byte[] key, String expected) throws IOException {
-        if (expected != null) fingerprint(expected);
-        String fpr = inspectPublic(key);
-        if (expected != null && !expected.equals(fpr)) throw failure();
-        run(key, 65536, "--import");
-        usable(fpr);
-        return fpr;
+    public synchronized String importPublic(byte[] key, String expected) throws IOException {
+        validKeys.clear();
+        try {
+            if (expected != null) fingerprint(expected);
+            String fpr = inspectPublic(key);
+            if (expected != null && !expected.equals(fpr)) throw failure();
+            run(key, 65536, "--import");
+            usable(fpr);
+            return fpr;
+        } finally { validKeys.clear(); }
     }
     public String importPublic(byte[] key) throws IOException { return importPublic(key, null); }
     public byte[] sign(byte[] data, String sender) throws IOException {
@@ -172,7 +217,9 @@ public final class OpenPgp {
         return run(data, MAX_CIPHER, "--trust-model", "always", "--local-user", sender, "--recipient", recipient, "--sign", "--encrypt").stdout;
     }
     public JSONObject open(byte[] ciphertext, String expectedSender, String expectedRecipient, String conversation, Set<String> allowedTypes) throws IOException {
-        usable(expectedSender); usable(expectedRecipient);
+        // Decrypting old ciphertext does not make GnuPG reject a revoked or
+        // expired recipient primary key, so always check that key afresh.
+        usable(expectedSender); usableFresh(expectedRecipient);
         if (ciphertext == null || ciphertext.length == 0 || ciphertext.length > MAX_CIPHER) throw failure();
         GpgEngine.Result r = run(ciphertext, MAX_MESSAGE, "--decrypt");
         validateSignature(r, expectedSender, true);
