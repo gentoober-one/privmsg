@@ -18,8 +18,9 @@ final class MessageNotifications {
     static void ensureChannel(Context context) {
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null) {
-            NotificationChannel channel = new NotificationChannel(CHANNEL, "Mensagens", NotificationManager.IMPORTANCE_HIGH);
-            channel.setDescription("Avisa quando uma mensagem ou arquivo chega.");
+            boolean english = AppLanguage.english(context);
+            NotificationChannel channel = new NotificationChannel(CHANNEL, english ? "Messages" : "Mensagens", NotificationManager.IMPORTANCE_HIGH);
+            channel.setDescription(english ? "Alerts you when a message or file arrives." : "Avisa quando uma mensagem ou arquivo chega.");
             manager.createNotificationChannel(channel);
         }
     }
@@ -31,7 +32,23 @@ final class MessageNotifications {
         return channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE;
     }
 
+    static void refreshLanguage(Context context) {
+        ensureChannel(context);
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        for (android.service.notification.StatusBarNotification item : manager.getActiveNotifications()) {
+            if (item.getId() == 1) {
+                publish(context, true);
+                break;
+            }
+        }
+    }
+
     static void received(Context context) {
+        publish(context, false);
+    }
+
+    private static void publish(Context context, boolean languageRefresh) {
         try {
             if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
             NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -42,10 +59,11 @@ final class MessageNotifications {
             Notification notification = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentTitle("Privmsg")
-                .setContentText("Nova mensagem recebida")
+                .setContentText(AppLanguage.english(context) ? "New message received" : "Nova mensagem recebida")
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(open)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(languageRefresh)
                 .build();
             manager.notify(1, notification);
         } catch (RuntimeException ignored) {

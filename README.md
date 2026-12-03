@@ -58,6 +58,8 @@ Para interromper a comunicação, abra a conversa e escolha **Bloquear contato**
 
 O aplicativo solicita ao teclado que não personalize o aprendizado nos campos de texto; teclados podem ignorar essa solicitação e ainda têm acesso ao que é digitado. As regras de extração excluem os dados do aplicativo de backup e transferência compatíveis com Android.
 
+Em **⋮ → Configurações**, escolha o idioma do aplicativo entre português do Brasil e inglês dos Estados Unidos. A escolha é guardada neste aparelho.
+
 O PRIVMSG bloqueia capturas de tela por padrão. Para mudar essa preferência, abra **⋮ → Configurações** no aplicativo e use a opção **Permitir capturas de tela**. Também é possível acessar **Configurações** mantendo pressionado o ícone do PRIVMSG na tela inicial ou na gaveta de aplicativos. A escolha vale para todas as telas do app, inclusive conversas e convites, e é mantida ao reabrir o app.
 
 O convite é um segredo. Exibir o QR mantém sua geração no aplicativo. Ao copiar ou compartilhar o convite, outros aplicativos e o histórico da área de transferência podem reter uma cópia. No Android 13 e posterior o aplicativo sinaliza a cópia como sensível, mas essa sinalização não impede que aplicativos com acesso à área de transferência a leiam nem garante sua exclusão.

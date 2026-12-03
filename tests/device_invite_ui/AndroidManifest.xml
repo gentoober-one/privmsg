@@ -6,4 +6,5 @@
   </application>
   <instrumentation android:name="one.gentoober.privmsg.InviteUiProbe" android:targetPackage="one.gentoober.inviteuitest" android:functionalTest="true" />
   <instrumentation android:name="one.gentoober.privmsg.ScreenCaptureProbe" android:targetPackage="one.gentoober.inviteuitest" android:functionalTest="true" />
+  <instrumentation android:name="one.gentoober.privmsg.LanguageProbe" android:targetPackage="one.gentoober.inviteuitest" android:functionalTest="true" />
 </manifest>

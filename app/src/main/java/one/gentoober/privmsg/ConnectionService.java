@@ -33,26 +33,39 @@ public final class ConnectionService extends Service {
 
     public static boolean isEnabled() { return enabled; }
 
-    @Override public void onCreate() {
-        super.onCreate();
-        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        NotificationChannel channel = new NotificationChannel(CHANNEL, "Conexão em segundo plano", NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("Mantém a conexão privada ativa enquanto você permite.");
+    private static Notification connectionNotification(Context context) {
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        boolean english = AppLanguage.english(context);
+        NotificationChannel channel = new NotificationChannel(CHANNEL, english ? "Background connection" : "Conexão em segundo plano", NotificationManager.IMPORTANCE_LOW);
+        channel.setDescription(english ? "Keeps the private connection active while enabled." : "Mantém a conexão privada ativa enquanto você permite.");
         channel.setShowBadge(false);
         channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
         manager.createNotificationChannel(channel);
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+        PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(this, CHANNEL)
+        return new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setContentTitle("Privmsg ativo")
-                .setContentText("Conexão em segundo plano ativada")
+                .setContentTitle(english ? "Privmsg active" : "Privmsg ativo")
+                .setContentText(english ? "Background connection enabled" : "Conexão em segundo plano ativada")
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setShowWhen(false)
                 .setVisibility(Notification.VISIBILITY_SECRET)
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .build();
+    }
+
+    static void refreshLanguage(Context context) {
+        MessageNotifications.refreshLanguage(context);
+        if (enabled) {
+            NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) manager.notify(NOTIFICATION_ID, connectionNotification(context));
+        }
+    }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        Notification notification = connectionNotification(this);
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         } else {

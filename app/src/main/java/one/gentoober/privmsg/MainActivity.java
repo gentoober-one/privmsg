@@ -78,9 +78,11 @@ public final class MainActivity extends Activity {
     private java.util.List<byte[]> renderedItemDigests;
     private java.util.Set<String> displayedMessageIds;
     private boolean destroyed, inFlightPoll, enableAfterPermission, scrollToLatest, homeMenuOpen, inviteUsedNoticeShown;
+    private boolean renderedEnglish;
     private Dialog progress;
 
     private interface Result { void accept(JSONObject value); }
+    private String tr(String value) { return AppLanguage.tr(this, value); }
     private JSONObject args(String key, Object value) {
         JSONObject result = new JSONObject();
         try { result.put(key, value); } catch (Exception ignored) { }
@@ -90,8 +92,8 @@ public final class MainActivity extends Activity {
         boolean acceptingInvite = "accept_invite".equals(action) || "accept_invite_v2".equals(action);
         if (!quiet) {
             String detail = acceptingInvite || "create_invite".equals(action) || "create_invite_v2".equals(action)
-                    ? "Preparando a relação e conectando ao Tor. Pode levar alguns minutos."
-                    : "Aguarde um instante…";
+                    ? tr("Preparando a relação e conectando ao Tor. Pode levar alguns minutos.")
+                    : tr("Aguarde um instante…");
             progress = progressCard(detail);
         }
         worker.execute(() -> {
@@ -108,9 +110,9 @@ public final class MainActivity extends Activity {
                 if (value == null || !value.optBoolean("ok", false)) {
                     if (!quiet) {
                         if (acceptingInvite && failure != null) showInviteError(failure);
-                        else alert("Não foi possível concluir", acceptingInvite
-                                ? "Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se o Tor está disponível."
-                                : "Verifique a conexão e tente novamente. Os detalhes não foram registrados no aplicativo.");
+                        else alert(tr("Não foi possível concluir"), acceptingInvite
+                                ? tr("Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se o Tor está disponível.")
+                                : tr("Verifique a conexão e tente novamente. Os detalhes não foram registrados no aplicativo."));
                     }
                     callback.accept(null);
                 } else callback.accept(value);
@@ -120,22 +122,22 @@ public final class MainActivity extends Activity {
     private void showInviteError(String code) {
         switch (code) {
             case "already_added":
-                alert("Convite já adicionado", "Este convite já foi aceito neste aparelho. Abra a conversa existente.");
+                alert(tr("Convite já adicionado"), tr("Este convite já foi aceito neste aparelho. Abra a conversa existente."));
                 break;
             case "ended":
-                alert("Convite já encerrado", "A conversa deste convite já foi encerrada neste aparelho. Peça um novo convite.");
+                alert(tr("Convite já encerrado"), tr("A conversa deste convite já foi encerrada neste aparelho. Peça um novo convite."));
                 break;
             case "expired":
-                alert("Convite expirado", "Este convite passou do prazo de validade. Peça um novo convite.");
+                alert(tr("Convite expirado"), tr("Este convite passou do prazo de validade. Peça um novo convite."));
                 break;
             case "invalid":
-                alert("Convite inválido", "Confira se o convite foi copiado por inteiro ou peça um novo.");
+                alert(tr("Convite inválido"), tr("Confira se o convite foi copiado por inteiro ou peça um novo."));
                 break;
             case "contact_limit":
-                alert("Limite de conversas", "Encerre uma conversa para adicionar outra.");
+                alert(tr("Limite de conversas"), tr("Encerre uma conversa para adicionar outra."));
                 break;
             default:
-                alert("Não foi possível concluir", "Não foi possível aceitar o convite. Verifique a conexão e tente novamente.");
+                alert(tr("Não foi possível concluir"), tr("Não foi possível aceitar o convite. Verifique a conexão e tente novamente."));
         }
     }
     private final Runnable poll = new Runnable() {
@@ -161,6 +163,7 @@ public final class MainActivity extends Activity {
     };
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        renderedEnglish = AppLanguage.english(this);
         ScreenCaptureSettings.apply(this, getWindow());
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
@@ -178,6 +181,29 @@ public final class MainActivity extends Activity {
     @Override public void onResume() {
         super.onResume();
         ScreenCaptureSettings.apply(this, getWindow());
+        boolean english = AppLanguage.english(this);
+        if (english != renderedEnglish) {
+            renderedEnglish = english;
+            if (conversation == null) {
+                loadHome();
+            } else {
+                String id = conversation;
+                String draft = composer == null ? "" : composer.getText().toString();
+                int selection = composer == null ? -1 : composer.getSelectionStart();
+                String reply = replyingTo;
+                JSONObject snapshot = currentConversation;
+                boolean noticeShown = inviteUsedNoticeShown;
+                openConversation(id);
+                inviteUsedNoticeShown = noticeShown;
+                composer.setText(draft);
+                if (selection >= 0) composer.setSelection(Math.min(selection, draft.length()));
+                if (snapshot != null) {
+                    updateConversation(snapshot);
+                    JSONObject original = findMessage(snapshot.optJSONArray("messages"), reply);
+                    if (original != null) selectReply(original);
+                }
+            }
+        }
         main.removeCallbacks(poll);
         main.postDelayed(poll, 5000);
     }
@@ -315,11 +341,11 @@ public final class MainActivity extends Activity {
     private void alert(String title, String description) {
         showDialog(new CardBuilder().setTitle(title).setMessage(description).setPositiveButton("OK", null).create());
     }
-    private void showLoading() { frame("Carregando", "Abrindo seu perfil privado…"); }
+    private void showLoading() { frame(tr("Carregando"), tr("Abrindo seu perfil privado…")); }
     private void loadHome() { call("status", new JSONObject(), value -> {
         if (conversation != null) return;
         if (value != null) renderHome(value);
-        else { frame("Perfil indisponível", "Não foi possível abrir o estado privado."); button("Tentar novamente", this::loadHome); }
+        else { frame(tr("Perfil indisponível"), tr("Não foi possível abrir o estado privado.")); button(tr("Tentar novamente"), this::loadHome); }
     }, false); }
     private static GradientDrawable shape(int color, float radius) {
         GradientDrawable drawable = new GradientDrawable();
@@ -423,9 +449,9 @@ public final class MainActivity extends Activity {
         box.setPadding(dp(14), dp(10), dp(14), dp(18) + navInset());
         View handle = new View(this); handle.setBackground(shape(0xFF4A4258, dp(3)));
         LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dp(40), dp(5)); handleParams.gravity = Gravity.CENTER_HORIZONTAL; handleParams.setMargins(0, 0, 0, dp(14)); box.addView(handle, handleParams);
-        TextView title = text("Nova conversa", 18, FG, true); title.setPadding(dp(10), 0, 0, dp(8)); box.addView(title);
-        box.addView(sheetItem("✉", PURPLE, "Criar convite", "Gere um convite e envie por um canal privado", () -> { dialog.dismiss(); createInvite(); }));
-        box.addView(sheetItem("⚿", 0xFF2A9D68, "Aceitar convite", "Cole o convite recebido do seu contato", () -> { dialog.dismiss(); acceptInvite(); }));
+        TextView title = text(tr("Nova conversa"), 18, FG, true); title.setPadding(dp(10), 0, 0, dp(8)); box.addView(title);
+        box.addView(sheetItem("✉", PURPLE, tr("Criar convite"), tr("Gere um convite e envie por um canal privado"), () -> { dialog.dismiss(); createInvite(); }));
+        box.addView(sheetItem("⚿", 0xFF2A9D68, tr("Aceitar convite"), tr("Cole o convite recebido do seu contato"), () -> { dialog.dismiss(); acceptInvite(); }));
         dialog.setContentView(box);
         Window window = dialog.getWindow();
         if (window != null) { window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); window.setGravity(Gravity.BOTTOM); window.setWindowAnimations(android.R.style.Animation_InputMethod); }
@@ -434,7 +460,7 @@ public final class MainActivity extends Activity {
     }
     private void homeMenu(View anchor) {
         boolean active = ConnectionService.isEnabled();
-        popup(anchor, new String[]{"Notificações de mensagens", active ? "Desativar conexão em segundo plano" : "Ativar conexão em segundo plano", "Configurações"},
+        popup(anchor, new String[]{tr("Notificações de mensagens"), active ? tr("Desativar conexão em segundo plano") : tr("Ativar conexão em segundo plano"), tr("Configurações")},
             new Runnable[]{this::requestNotifications, () -> { if (active) { ConnectionService.disable(this); loadHome(); } else requestBackgroundConnection(); }, () -> startActivity(new Intent(this, SettingsActivity.class))}, 3, true);
     }
     private void renderHome(JSONObject status) {
@@ -445,9 +471,9 @@ public final class MainActivity extends Activity {
             body.setPadding(dp(32), 0, dp(32), dp(24)); screen.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
             body.addView(logo(120), new LinearLayout.LayoutParams(dp(120), dp(120)));
             TextView title = text("Privmsg", 30, FG, true); title.setPadding(0, dp(24), 0, dp(8)); body.addView(title);
-            TextView info = text("Mensagens cifradas com OpenPGP, entregues por serviços onion do Tor.\nSem telefone, e-mail ou nome civil.", 15, MUTED, false);
+            TextView info = text(tr("Mensagens cifradas com OpenPGP, entregues por serviços onion do Tor.\nSem telefone, e-mail ou nome civil."), 15, MUTED, false);
             info.setGravity(Gravity.CENTER); body.addView(info);
-            TextView create = action("Criar perfil", () -> call("create_profile", new JSONObject(), value -> { if (value != null) loadHome(); }, false));
+            TextView create = action(tr("Criar perfil"), () -> call("create_profile", new JSONObject(), value -> { if (value != null) loadHome(); }, false));
             create.setTextColor(BG); create.setBackground(ripple(shape(GREEN, dp(24)), shape(Color.WHITE, dp(24))));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(dp(32), 0, dp(32), dp(32)); screen.addView(create, lp);
             return;
@@ -458,7 +484,7 @@ public final class MainActivity extends Activity {
         LinearLayout titles = new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL); titles.setPadding(dp(12), 0, 0, 0);
         titles.addView(text("Privmsg", 18, FG, true)); titles.addView(text("Tor · OpenPGP", 13, GREEN, false));
         top.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView more = action("⋮", () -> {}); more.setContentDescription("Mais opções"); more.setOnClickListener(this::homeMenu); top.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView more = action("⋮", () -> {}); more.setContentDescription(tr("Mais opções")); more.setOnClickListener(this::homeMenu); top.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
         screen.addView(top, new LinearLayout.LayoutParams(-1, dp(60)));
         FrameLayout body = new FrameLayout(this); screen.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true);
@@ -468,7 +494,7 @@ public final class MainActivity extends Activity {
         if (contacts != null) for (int i = 0; i < contacts.length(); i++) {
             JSONObject item = contacts.optJSONObject(i); if (item == null) continue;
             String id = item.optString("id", ""); if (id.isEmpty()) continue;
-            String alias = item.optString("alias", "Contato");
+            String alias = item.optString("alias", tr("Contato"));
             LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(14), dp(10), dp(14), dp(10));
             row.setBackground(ripple(null, shape(Color.WHITE, 0))); row.setOnClickListener(v -> openConversation(id));
             row.addView(avatar(alias, 54), new LinearLayout.LayoutParams(dp(54), dp(54)));
@@ -479,11 +505,11 @@ public final class MainActivity extends Activity {
         if (shown == 0) {
             LinearLayout empty = new LinearLayout(this); empty.setOrientation(LinearLayout.VERTICAL); empty.setGravity(Gravity.CENTER); empty.setPadding(dp(40), dp(80), dp(40), dp(40));
             empty.addView(logo(72), new LinearLayout.LayoutParams(dp(72), dp(72)));
-            TextView title = text("Nenhuma conversa ainda", 18, FG, true); title.setPadding(0, dp(18), 0, dp(6)); empty.addView(title);
-            TextView info = text("Toque no botão verde para criar ou aceitar um convite.", 14, MUTED, false); info.setGravity(Gravity.CENTER); empty.addView(info); list.addView(empty);
+            TextView title = text(tr("Nenhuma conversa ainda"), 18, FG, true); title.setPadding(0, dp(18), 0, dp(6)); empty.addView(title);
+            TextView info = text(tr("Toque no botão verde para criar ou aceitar um convite."), 14, MUTED, false); info.setGravity(Gravity.CENTER); empty.addView(info); list.addView(empty);
         }
         TextView fab = text("+", 28, BG, true); fab.setGravity(Gravity.CENTER); fab.setElevation(dp(6));
-        fab.setContentDescription("Criar ou aceitar convite"); fab.setBackground(ripple(oval(GREEN), oval(Color.WHITE)));
+        fab.setContentDescription(tr("Criar ou aceitar convite")); fab.setBackground(ripple(oval(GREEN), oval(Color.WHITE)));
         fab.setOnClickListener(v -> inviteSheet());
         FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(58), dp(58), Gravity.BOTTOM | Gravity.END);
         fp.setMargins(0, 0, dp(20), dp(20)); body.addView(fab, fp);
@@ -499,7 +525,7 @@ public final class MainActivity extends Activity {
     }
     private CheckBox anonymousNickname(LinearLayout fields, EditText nickname) {
         CheckBox anonymous = new CheckBox(this);
-        anonymous.setText("Usar apelido aleatório");
+        anonymous.setText(tr("Usar apelido aleatório"));
         anonymous.setOnCheckedChangeListener((button, checked) -> nickname.setEnabled(!checked));
         fields.addView(anonymous);
         return anonymous;
@@ -515,26 +541,26 @@ public final class MainActivity extends Activity {
             else request.put("nickname", RelationNickname.validate(nickname.getText().toString()));
             return true;
         } catch (IllegalArgumentException invalid) {
-            nickname.setError("Informe um apelido de até 32 caracteres em uma linha ou escolha um apelido aleatório.");
+            nickname.setError(tr("Informe um apelido de até 32 caracteres em uma linha ou escolha um apelido aleatório."));
             nickname.requestFocus();
         } catch (org.json.JSONException invalid) { return false; }
         return false;
     }
     private void createInvite() {
         LinearLayout fields = new LinearLayout(this);
-        final EditText alias = inviteField(fields, "Nome do chat", "Como o contato aparecerá para você");
-        final EditText nickname = inviteField(fields, "Apelido", "Como você aparecerá para o contato");
+        final EditText alias = inviteField(fields, tr("Nome do chat"), tr("Como o contato aparecerá para você"));
+        final EditText nickname = inviteField(fields, tr("Apelido"), tr("Como você aparecerá para o contato"));
         CheckBox anonymous = anonymousNickname(fields, nickname);
         CheckBox restricted = new CheckBox(this);
-        restricted.setText("Convite com acesso restrito (experimental)");
+        restricted.setText(tr("Convite com acesso restrito (experimental)"));
         fields.addView(restricted);
-        fields.addView(text("Requer uma versão compatível. Quem tiver o convite pode tentar acessar o contato; compartilhe-o por um canal privado.", 13, MUTED, false));
-        CardDialog dialog = new CardBuilder().setTitle("Criar convite").setView(scrollInviteFields(fields))
-            .setNegativeButton("Cancelar", null).setPositiveButton("Criar", null).create();
+        fields.addView(text(tr("Requer uma versão compatível. Quem tiver o convite pode tentar acessar o contato; compartilhe-o por um canal privado."), 13, MUTED, false));
+        CardDialog dialog = new CardBuilder().setTitle(tr("Criar convite")).setView(scrollInviteFields(fields))
+            .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Criar"), null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(view -> {
             String name = alias.getText().toString().trim();
             if (name.isEmpty() || name.length() > 80) {
-                alias.setError("Informe um nome para o chat de até 80 caracteres.");
+                alias.setError(tr("Informe um nome para o chat de até 80 caracteres."));
                 alias.requestFocus();
                 return;
             }
@@ -545,7 +571,7 @@ public final class MainActivity extends Activity {
             call(restricted.isChecked() ? "create_invite_v2" : "create_invite", request, result -> {
                 if (result == null) { submit.setEnabled(true); return; }
                 String invite = result.optString("invite", "");
-                if (invite.isEmpty()) { submit.setEnabled(true); alert("Convite indisponível", "Não foi possível criar o convite."); return; }
+                if (invite.isEmpty()) { submit.setEnabled(true); alert(tr("Convite indisponível"), tr("Não foi possível criar o convite.")); return; }
                 dialog.dismiss();
                 loadHome();
                 showInviteOptions(invite);
@@ -554,25 +580,28 @@ public final class MainActivity extends Activity {
         showDialog(dialog);
     }
     private void showInviteOptions(String invite) {
-        CardDialog dialog=new CardBuilder().setTitle("Convite privado")
-            .setMessage("Quem tiver este convite pode tentar usá-lo. Compartilhe apenas por um canal privado. Ao copiar ou compartilhar, outros aplicativos e o histórico da área de transferência podem guardar uma cópia.")
-            .setPositiveButton("Compartilhar", (d,w) -> {
+        CardDialog dialog=new CardBuilder().setTitle(tr("Convite privado"))
+            .setMessage(tr("Quem tiver este convite pode tentar usá-lo. Compartilhe apenas por um canal privado. Ao copiar ou compartilhar, outros aplicativos e o histórico da área de transferência podem guardar uma cópia."))
+            .setPositiveButton(tr("Compartilhar"), (d,w) -> {
                 Intent share=new Intent(Intent.ACTION_SEND); share.setType("text/plain"); share.putExtra(Intent.EXTRA_TEXT,invite);
-                startActivity(Intent.createChooser(share,"Compartilhar convite privado"));
+                startActivity(Intent.createChooser(share,tr("Compartilhar convite privado")));
             })
-            .setNeutralButton("Mostrar QR", (d,w) -> showInviteQr(invite))
-            .setNegativeButton("Copiar", (d,w) -> copyInvite(invite))
+            .setNeutralButton(tr("Mostrar QR"), (d,w) -> showInviteQr(invite))
+            .setNegativeButton(tr("Copiar"), (d,w) -> copyInvite(invite))
             .create();
         showDialog(dialog);
     }
     private void copyInvite(String invite) {
         ClipboardManager clipboard=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-        if(clipboard==null) { alert("Não foi possível copiar","Compartilhe o convite por um canal privado."); return; }
-        clipboard.setPrimaryClip(inviteClip(invite));
-        alert("Convite copiado","A área de transferência ou outros aplicativos podem manter uma cópia. Apague-a quando terminar.");
+        if(clipboard==null) { alert(tr("Não foi possível copiar"),tr("Compartilhe o convite por um canal privado.")); return; }
+        clipboard.setPrimaryClip(inviteClip(invite, tr("Convite privado")));
+        alert(tr("Convite copiado"),tr("A área de transferência ou outros aplicativos podem manter uma cópia. Apague-a quando terminar."));
     }
     static ClipData inviteClip(String invite) {
-        ClipData clip=ClipData.newPlainText("Convite privado",invite);
+        return inviteClip(invite, "Convite privado");
+    }
+    private static ClipData inviteClip(String invite, String label) {
+        ClipData clip=ClipData.newPlainText(label,invite);
         if(Build.VERSION.SDK_INT>=33) {
             PersistableBundle extras=new PersistableBundle();
             extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);
@@ -588,38 +617,38 @@ public final class MainActivity extends Activity {
             main.post(() -> {
                 if(destroyed) { if(value!=null)value.recycle(); return; }
                 if(value==null) {
-                    CardDialog unavailable=new CardBuilder().setTitle("QR indisponível")
-                        .setMessage("Não foi possível exibir este convite em um único QR. Você ainda pode copiá-lo ou compartilhá-lo por um canal privado.")
-                        .setPositiveButton("Copiar",(d,w)->copyInvite(invite))
-                        .setNegativeButton("Compartilhar",(d,w)-> {
+                    CardDialog unavailable=new CardBuilder().setTitle(tr("QR indisponível"))
+                        .setMessage(tr("Não foi possível exibir este convite em um único QR. Você ainda pode copiá-lo ou compartilhá-lo por um canal privado."))
+                        .setPositiveButton(tr("Copiar"),(d,w)->copyInvite(invite))
+                        .setNegativeButton(tr("Compartilhar"),(d,w)-> {
                             Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");share.putExtra(Intent.EXTRA_TEXT,invite);
-                            startActivity(Intent.createChooser(share,"Compartilhar convite privado"));
+                            startActivity(Intent.createChooser(share,tr("Compartilhar convite privado")));
                         }).create();
                     showDialog(unavailable);
                     return;
                 }
                 ImageView image=new ImageView(this); image.setImageBitmap(value); image.setAdjustViewBounds(true);
-                image.setContentDescription("QR do convite privado"); image.setBackgroundColor(Color.WHITE);
+                image.setContentDescription(tr("QR do convite privado")); image.setBackgroundColor(Color.WHITE);
                 if(image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)
                     ((android.graphics.drawable.BitmapDrawable)image.getDrawable()).setFilterBitmap(false);
-                CardDialog dialog=new CardBuilder().setTitle("Convite privado")
-                    .setMessage("Mostre somente ao contato. Um leitor de QR de outro aplicativo também pode guardar o convite.")
-                    .setView(image).setNegativeButton("Voltar",(d,w)->showInviteOptions(invite)).setPositiveButton("Fechar",null).create();
+                CardDialog dialog=new CardBuilder().setTitle(tr("Convite privado"))
+                    .setMessage(tr("Mostre somente ao contato. Um leitor de QR de outro aplicativo também pode guardar o convite."))
+                    .setView(image).setNegativeButton(tr("Voltar"),(d,w)->showInviteOptions(invite)).setPositiveButton(tr("Fechar"),null).create();
                 showDialog(dialog);
             });
         });
     }
     private void acceptInvite() {
         LinearLayout fields = new LinearLayout(this);
-        final EditText invitation = inviteField(fields, "Convite", "Cole o convite recebido");
-        final EditText nickname = inviteField(fields, "Apelido", "Como você aparecerá para o contato");
+        final EditText invitation = inviteField(fields, tr("Convite"), tr("Cole o convite recebido"));
+        final EditText nickname = inviteField(fields, tr("Apelido"), tr("Como você aparecerá para o contato"));
         CheckBox anonymous = anonymousNickname(fields, nickname);
-        CardDialog dialog = new CardBuilder().setTitle("Aceitar convite")
-            .setMessage("O nome do chat vem do apelido informado no convite.").setView(scrollInviteFields(fields))
-            .setNegativeButton("Cancelar", null).setPositiveButton("Aceitar", null).create();
+        CardDialog dialog = new CardBuilder().setTitle(tr("Aceitar convite"))
+            .setMessage(tr("O nome do chat vem do apelido informado no convite.")).setView(scrollInviteFields(fields))
+            .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Aceitar"), null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(view -> {
             String code = invitation.getText().toString().trim();
-            if (!InviteInput.looksComplete(code)) { alert("Convite incompleto ou inválido", "Confira se você copiou o convite inteiro e tente novamente."); return; }
+            if (!InviteInput.looksComplete(code)) { alert(tr("Convite incompleto ou inválido"), tr("Confira se você copiou o convite inteiro e tente novamente.")); return; }
             JSONObject request = args("invite", code);
             if (!addNickname(request, nickname, anonymous)) return;
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(false);
@@ -645,18 +674,18 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(40), dp(40));
         avatarParams.setMargins(0, 0, dp(12), 0); top.addView(conversationAvatar, avatarParams);
         LinearLayout headings = new LinearLayout(this); headings.setOrientation(LinearLayout.VERTICAL);
-        conversationTitle = text("Conversa", 18, FG, true); stateLabel = text("Pendente de verificação", 13, MUTED, false);
+        conversationTitle = text(tr("Conversa"), 18, FG, true); stateLabel = text(tr("Pendente de verificação"), 13, MUTED, false);
         headings.addView(conversationTitle); headings.addView(stateLabel);
         top.addView(headings, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView more = action("⋮", () -> {}); more.setContentDescription("Opções da conversa");
-        more.setOnClickListener(v -> popup(more, new String[]{"Atualizar", "Bloquear contato", "Encerrar relação"},
-            new Runnable[]{this::refreshConversation, () -> confirmRelationAction("Bloquear contato?", "Mensagens desta relação deixarão de ser aceitas.", "block"),
-                () -> confirmRelationAction("Encerrar relação?", "A relação será removida deste aparelho. Para voltar a conversar, crie outro convite e compare as novas chaves.", "end")}, 1, false));
+        TextView more = action("⋮", () -> {}); more.setContentDescription(tr("Opções da conversa"));
+        more.setOnClickListener(v -> popup(more, new String[]{tr("Atualizar"), tr("Bloquear contato"), tr("Encerrar relação")},
+            new Runnable[]{this::refreshConversation, () -> confirmRelationAction(tr("Bloquear contato?"), tr("Mensagens desta relação deixarão de ser aceitas."), "block"),
+                () -> confirmRelationAction(tr("Encerrar relação?"), tr("A relação será removida deste aparelho. Para voltar a conversar, crie outro convite e compare as novas chaves."), "end")}, 1, false));
         top.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48))); screen.addView(top, new LinearLayout.LayoutParams(-1, dp(60)));
         LinearLayout verification = new LinearLayout(this); verification.setGravity(Gravity.CENTER_VERTICAL);
         verification.setPadding(dp(14), dp(8), dp(10), dp(8)); verification.setBackground(cardBackground(dp(18)));
-        verification.addView(text("Verificação do contato", 14, FG, true), new LinearLayout.LayoutParams(0, -2, 1));
-        verifyButton = cardButton("Verificar", true, false); verifyButton.setContentDescription("Comparar fingerprints");
+        verification.addView(text(tr("Verificação do contato"), 14, FG, true), new LinearLayout.LayoutParams(0, -2, 1));
+        verifyButton = cardButton(tr("Verificar"), true, false); verifyButton.setContentDescription(tr("Comparar fingerprints"));
         verifyButton.setOnClickListener(v -> verifyConversation()); verifyButton.setEnabled(false);
         verification.addView(verifyButton); LinearLayout.LayoutParams verifyParams = new LinearLayout.LayoutParams(-1, -2); verifyParams.setMargins(dp(12), dp(8), dp(12), dp(8)); screen.addView(verification, verifyParams);
         pageScroll = new ScrollView(this); pageScroll.setFillViewport(true);
@@ -665,19 +694,19 @@ public final class MainActivity extends Activity {
         screen.addView(pageScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         replyPreview = new LinearLayout(this); replyPreview.setOrientation(LinearLayout.VERTICAL); replyPreview.setBackgroundColor(BAR);
         replyDescription = text("", 14, MUTED, false); replyPreview.addView(replyDescription);
-        Button cancelReply = new Button(this); cancelReply.setText("Cancelar resposta"); cancelReply.setAllCaps(false); cancelReply.setOnClickListener(v -> clearReply()); replyPreview.addView(cancelReply);
+        Button cancelReply = new Button(this); cancelReply.setText(tr("Cancelar resposta")); cancelReply.setAllCaps(false); cancelReply.setOnClickListener(v -> clearReply()); replyPreview.addView(cancelReply);
         replyPreview.setVisibility(View.GONE); screen.addView(replyPreview);
         LinearLayout bar = new LinearLayout(this); bar.setOrientation(LinearLayout.HORIZONTAL); bar.setGravity(Gravity.BOTTOM);
         bar.setBackgroundColor(BAR); bar.setPadding(dp(8), dp(6), dp(8), dp(6));
-        attachButton = new Button(this); attachButton.setText("＋"); attachButton.setContentDescription("Enviar arquivo, áudio ou vídeo");
+        attachButton = new Button(this); attachButton.setText("＋"); attachButton.setContentDescription(tr("Enviar arquivo, áudio ou vídeo"));
         attachButton.setTextColor(FG); attachButton.setBackground(ripple(oval(SURFACE), oval(Color.WHITE)));
         attachButton.setOnClickListener(v -> pickAttachment()); attachButton.setEnabled(false);
         bar.addView(attachButton, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        composer = input("Escreva uma mensagem"); composer.setSingleLine(false); composer.setMaxLines(5);
+        composer = input(tr("Escreva uma mensagem")); composer.setSingleLine(false); composer.setMaxLines(5);
         composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         composer.setPadding(dp(16), dp(11), dp(16), dp(11)); composer.setTextSize(16); composer.setMinHeight(dp(40));
         bar.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
-        sendButton = new Button(this); sendButton.setAllCaps(false); sendButton.setText("➤"); sendButton.setContentDescription("Enviar"); sendButton.setEnabled(false);
+        sendButton = new Button(this); sendButton.setAllCaps(false); sendButton.setText("➤"); sendButton.setContentDescription(tr("Enviar")); sendButton.setEnabled(false);
         sendButton.setTextSize(18); sendButton.setMinWidth(0); sendButton.setMinimumWidth(0); sendButton.setPadding(dp(2), 0, 0, 0);
         sendButton.setTextColor(BG); sendButton.setBackground(ripple(oval(GREEN), oval(Color.WHITE)));
         sendButton.setOnClickListener(v -> {
@@ -699,7 +728,7 @@ public final class MainActivity extends Activity {
     }
     private void confirmRelationAction(String title, String detail, String action) {
         final String id = conversation;
-        showDialog(new CardBuilder().setTitle(title).setMessage(detail).setDanger().setNegativeButton("Cancelar", null).setPositiveButton("Confirmar", (d, w) -> {
+        showDialog(new CardBuilder().setTitle(title).setMessage(detail).setDanger().setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Confirmar"), (d, w) -> {
             call(action, args("relation", id), result -> { if (result != null) { conversation = null; loadHome(); } }, false);
         }).create());
     }
@@ -708,10 +737,10 @@ public final class MainActivity extends Activity {
         call("get_conversation", args("relation", id), value -> { if (value != null && id.equals(conversation)) updateConversation(value); }, false);
     }
     private String safeName(String name) {
-        if (name == null) return "arquivo";
+        if (name == null) return tr("arquivo");
         name = name.replaceAll("[\\/\\\\\\p{Cntrl}]", "_").trim();
         if (name.length() > 120) name = name.substring(0, 120);
-        return name.isEmpty() || name.equals(".") || name.equals("..") ? "arquivo" : name;
+        return name.isEmpty() || name.equals(".") || name.equals("..") ? tr("arquivo") : name;
     }
     private String safeMime(String mime) {
         return mime != null && mime.matches("[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+") && mime.length() <= 100 ? mime : "application/octet-stream";
@@ -723,13 +752,13 @@ public final class MainActivity extends Activity {
     }
     private void pickAttachment() {
         if (conversation == null) return;
-        showDialog(new CardBuilder().setTitle("Enviar arquivo")
-            .setMessage("Escolha um arquivo, áudio ou vídeo de até 50 MiB. Para enviar e receber arquivos, as duas pessoas precisam usar a versão atualizada do Privmsg. A transferência pelo Tor pode demorar e exige os dois aplicativos conectados.")
-            .setNegativeButton("Cancelar", null).setPositiveButton("Escolher", (d, w) -> {
+        showDialog(new CardBuilder().setTitle(tr("Enviar arquivo"))
+            .setMessage(tr("Escolha um arquivo, áudio ou vídeo de até 50 MiB. Para enviar e receber arquivos, as duas pessoas precisam usar a versão atualizada do Privmsg. A transferência pelo Tor pode demorar e exige os dois aplicativos conectados."))
+            .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Escolher"), (d, w) -> {
                 pendingRelation = conversation; pendingAttachment = null;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
                 try { startActivityForResult(pick, PICK_ATTACHMENT); }
-                catch (RuntimeException e) { alert("Seletor indisponível", "Não foi possível escolher um arquivo neste aparelho."); }
+                catch (RuntimeException e) { alert(tr("Seletor indisponível"), tr("Não foi possível escolher um arquivo neste aparelho.")); }
             }).create());
     }
     private void saveAttachment(String id, String name, String mime) {
@@ -738,14 +767,14 @@ public final class MainActivity extends Activity {
         Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime);
         save.putExtra(Intent.EXTRA_TITLE, name);
         try { startActivityForResult(save, SAVE_ATTACHMENT); }
-        catch (RuntimeException e) { alert("Destino indisponível", "Não foi possível escolher onde salvar o arquivo."); }
+        catch (RuntimeException e) { alert(tr("Destino indisponível"), tr("Não foi possível escolher onde salvar o arquivo.")); }
     }
     private void deleteAttachment(String id, boolean pending) {
         final String relation = conversation;
         if (relation == null) return;
-        showDialog(new CardBuilder().setTitle(pending ? "Cancelar envio do arquivo?" : "Excluir arquivo deste aparelho?").setDanger()
-            .setMessage(pending ? "O arquivo será removido da fila e deste aplicativo. Se a transferência já estiver em andamento, o contato ainda poderá recebê-lo." : "A cópia guardada neste aparelho será removida para liberar espaço. Isso não apaga a cópia do contato nem arquivos que você salvou fora do Privmsg.")
-            .setNegativeButton("Voltar", null).setPositiveButton(pending ? "Cancelar envio" : "Excluir", (d, w) -> {
+        showDialog(new CardBuilder().setTitle(pending ? tr("Cancelar envio do arquivo?") : tr("Excluir arquivo deste aparelho?")).setDanger()
+            .setMessage(pending ? tr("O arquivo será removido da fila e deste aplicativo. Se a transferência já estiver em andamento, o contato ainda poderá recebê-lo.") : tr("A cópia guardada neste aparelho será removida para liberar espaço. Isso não apaga a cópia do contato nem arquivos que você salvou fora do Privmsg."))
+            .setNegativeButton(tr("Voltar"), null).setPositiveButton(pending ? tr("Cancelar envio") : tr("Excluir"), (d, w) -> {
                 JSONObject input = args("relation", relation);
                 try { input.put("id", id); } catch (Exception ignored) { return; }
                 call("delete_attachment", input, value -> { if (value != null && relation.equals(conversation)) refreshConversation(); }, false);
@@ -758,12 +787,12 @@ public final class MainActivity extends Activity {
         pendingRelation = null; pendingAttachment = null;
         if (result != RESULT_OK || data == null || data.getData() == null || relation == null) return;
         final Uri uri = data.getData();
-        if (!"content".equals(uri.getScheme())) { alert("Arquivo inválido", "Escolha um arquivo pelo seletor do Android."); return; }
+        if (!"content".equals(uri.getScheme())) { alert(tr("Arquivo inválido"), tr("Escolha um arquivo pelo seletor do Android.")); return; }
         if (request == SAVE_ATTACHMENT) {
             if (attachment == null) return;
             JSONObject input = args("relation", relation);
             try { input.put("id", attachment).put("uri", uri.toString()); } catch (Exception ignored) { return; }
-            call("save_attachment", input, value -> { if (value != null) alert("Arquivo salvo", "O arquivo foi salvo no local escolhido."); }, false);
+            call("save_attachment", input, value -> { if (value != null) alert(tr("Arquivo salvo"), tr("O arquivo foi salvo no local escolhido.")); }, false);
             return;
         }
         worker.execute(() -> {
@@ -784,9 +813,9 @@ public final class MainActivity extends Activity {
         });
     }
     private void requestBackgroundConnection() {
-        showDialog(new CardBuilder().setTitle("Conexão em segundo plano")
-            .setMessage("O Privmsg manterá uma notificação persistente para tentar receber mensagens enquanto o aplicativo estiver em segundo plano. Isso consome bateria; o Tor e o sistema podem interromper a conexão.")
-            .setNegativeButton("Cancelar", null).setPositiveButton("Ativar", (d, w) -> {
+        showDialog(new CardBuilder().setTitle(tr("Conexão em segundo plano"))
+            .setMessage(tr("O Privmsg manterá uma notificação persistente para tentar receber mensagens enquanto o aplicativo estiver em segundo plano. Isso consome bateria; o Tor e o sistema podem interromper a conexão."))
+            .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Ativar"), (d, w) -> {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     enableAfterPermission = true;
                     requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION);
@@ -795,7 +824,7 @@ public final class MainActivity extends Activity {
     }
     private void startBackgroundConnection() {
         try { ConnectionService.enable(this); loadHome(); }
-        catch (RuntimeException e) { alert("Conexão indisponível", "Não foi possível iniciar a conexão em segundo plano. Abra o aplicativo para tentar novamente."); }
+        catch (RuntimeException e) { alert(tr("Conexão indisponível"), tr("Não foi possível iniciar a conexão em segundo plano. Abra o aplicativo para tentar novamente.")); }
     }
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
@@ -803,11 +832,11 @@ public final class MainActivity extends Activity {
         boolean enable = enableAfterPermission;
         enableAfterPermission = false;
         if (enable && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startBackgroundConnection();
-        else if (enable) alert("Notificações desativadas", "Para ativar a conexão em segundo plano, permita as notificações nas configurações do aplicativo.");
+        else if (enable) alert(tr("Notificações desativadas"), tr("Para ativar a conexão em segundo plano, permita as notificações nas configurações do aplicativo."));
         else if (results.length == 0 || results[0] != PackageManager.PERMISSION_GRANTED) {
-            showDialog(new CardBuilder().setTitle("Notificações desativadas")
-                .setMessage("Para receber avisos de mensagens, permita as notificações do PRIVMSG nas configurações do Android.")
-                .setNegativeButton("Agora não", null).setPositiveButton("Abrir configurações", (dialog, which) -> openNotificationSettings()).create());
+            showDialog(new CardBuilder().setTitle(tr("Notificações desativadas"))
+                .setMessage(tr("Para receber avisos de mensagens, permita as notificações do PRIVMSG nas configurações do Android."))
+                .setNegativeButton(tr("Agora não"), null).setPositiveButton(tr("Abrir configurações"), (dialog, which) -> openNotificationSettings()).create());
         } else if (conversation == null) loadHome();
     }
     private void openNotificationSettings() {
@@ -820,9 +849,9 @@ public final class MainActivity extends Activity {
         startActivity(settings);
     }
     private void requestNotifications() {
-        showDialog(new CardBuilder().setTitle("Notificações de mensagens")
-            .setMessage("O aviso mostra apenas que chegou uma mensagem, sem nome nem conteúdo. Nas configurações do Android, ative o canal Mensagens e os avisos em pop-up. Para receber com o aplicativo em segundo plano, ative também a conexão em segundo plano no menu do PRIVMSG.")
-            .setNegativeButton("Agora não", null).setPositiveButton("Continuar", (d, w) -> {
+        showDialog(new CardBuilder().setTitle(tr("Notificações de mensagens"))
+            .setMessage(tr("O aviso mostra apenas que chegou uma mensagem, sem nome nem conteúdo. Nas configurações do Android, ative o canal Mensagens e os avisos em pop-up. Para receber com o aplicativo em segundo plano, ative também a conexão em segundo plano no menu do PRIVMSG."))
+            .setNegativeButton(tr("Agora não"), null).setPositiveButton(tr("Continuar"), (d, w) -> {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION);
                 } else {
@@ -842,7 +871,7 @@ public final class MainActivity extends Activity {
     }
     private String messageExcerpt(JSONObject item) {
         String excerpt = "attachment".equals(item.optString("type"))
-                ? "Arquivo: " + safeName(item.optString("name", "arquivo")) : item.optString("text", "");
+                ? tr("Arquivo: ") + safeName(item.optString("name", tr("arquivo"))) : item.optString("text", "");
         excerpt = excerpt.replaceAll("[\\p{Cntrl}\\s]+", " ").trim();
         return excerpt.length() > 140 ? excerpt.substring(0, 140) + "…" : excerpt;
     }
@@ -856,14 +885,14 @@ public final class MainActivity extends Activity {
     }
     private String replySummary(JSONArray list, String id, String alias) {
         JSONObject target = findMessage(list, id);
-        if (target == null) return "Mensagem original indisponível";
-        return ("out".equals(target.optString("direction")) ? "Você" : alias) + ": " + messageExcerpt(target);
+        if (target == null) return tr("Mensagem original indisponível");
+        return ("out".equals(target.optString("direction")) ? tr("Você") : alias) + ": " + messageExcerpt(target);
     }
     private void selectReply(JSONObject item) {
         String id = item.optString("id", "");
         if (!id.matches("[a-f0-9]{64}") || conversation == null || currentConversation == null) return;
         replyingTo = id;
-        replyDescription.setText("Respondendo a " + replySummary(currentConversation.optJSONArray("messages"), id, currentConversation.optString("alias", "Contato")));
+        replyDescription.setText(tr("Respondendo a ") + replySummary(currentConversation.optJSONArray("messages"), id, currentConversation.optString("alias", tr("Contato"))));
         replyPreview.setVisibility(View.VISIBLE);
         composer.requestFocus();
         pageScroll.post(() -> { if (conversation != null) pageScroll.fullScroll(View.FOCUS_DOWN); });
@@ -898,20 +927,20 @@ public final class MainActivity extends Activity {
         String state = value.optString("state", "pending");
         if (state.equals("invite_used") && !inviteUsedNoticeShown) {
             inviteUsedNoticeShown = true;
-            alert("Convite já utilizado", "Este convite já foi utilizado. Encerre esta conversa e peça um novo convite.");
+            alert(tr("Convite já utilizado"), tr("Este convite já foi utilizado. Encerre esta conversa e peça um novo convite."));
         }
         if (state.equals("key_changed") || state.equals("blocked") || state.equals("pending") || state.equals("awaiting_join") || state.equals("identity_unavailable") || state.equals("invite_expired") || state.equals("invite_used")) confirmed = false;
         String stateText = state.equals("key_changed")
-                ? "Chave alterada. Encerre a relação e crie um novo convite para comparar as novas fingerprints."
+                ? tr("Chave alterada. Encerre a relação e crie um novo convite para comparar as novas fingerprints.")
                 : state.equals("identity_unavailable")
-                ? "Identidade onion indisponível. Reinicie o aplicativo; se persistir, encerre a relação e crie outro convite."
+                ? tr("Identidade onion indisponível. Reinicie o aplicativo; se persistir, encerre a relação e crie outro convite.")
                 : displayState(state);
-        String alias = value.optString("alias", "Contato");
+        String alias = value.optString("alias", tr("Contato"));
         String peerName = value.optString("peer_nickname", "");
         conversationTitle.setText(alias);
         TextView currentAvatar = avatar(alias, 40);
         conversationAvatar.setText(currentAvatar.getText()); conversationAvatar.setBackground(currentAvatar.getBackground());
-        stateLabel.setText(peerName.isEmpty() || peerName.equals(alias) ? stateText : stateText + "\nApelido do contato: " + peerName);
+        stateLabel.setText(peerName.isEmpty() || peerName.equals(alias) ? stateText : stateText + tr("\nApelido do contato: ") + peerName);
         sendButton.setEnabled(confirmed);
         attachButton.setEnabled(confirmed);
         verifyButton.setEnabled(!state.equals("blocked") && !state.equals("key_changed") && !state.equals("awaiting_join") && !state.equals("identity_unavailable") && !state.equals("invite_expired") && !state.equals("invite_used") && !value.optBoolean("local_verified", false));
@@ -967,31 +996,31 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-2, -2);
                 if (sent) cardParams.setMargins(dp(28), 0, 0, 0); else cardParams.setMargins(0, 0, dp(28), 0);
                 row.addView(card, cardParams);
-                card.addView(text(sent ? "Você" : value.optString("alias", "Contato"), 12, MUTED, true));
+                card.addView(text(sent ? tr("Você") : value.optString("alias", tr("Contato")), 12, MUTED, true));
                 String replyId = item.optString("reply_to", "");
                 if (!replyId.isEmpty()) {
-                    TextView quoted = text("↳ " + replySummary(list, replyId, value.optString("alias", "Contato")), 13, MUTED, false);
+                    TextView quoted = text("↳ " + replySummary(list, replyId, value.optString("alias", tr("Contato"))), 13, MUTED, false);
                     quoted.setPadding(0, dp(4), 0, dp(4)); card.addView(quoted);
                 }
                 boolean attachment = "attachment".equals(item.optString("type"));
-                String content = attachment ? "Arquivo: " + safeName(item.optString("name", "arquivo")) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
+                String content = attachment ? tr("Arquivo: ") + safeName(item.optString("name", tr("arquivo"))) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
                 TextView line = text(content, 16, FG, false);
                 line.setPadding(0, dp(4), 0, 0); card.addView(line);
                 if (item.optString("id", "").matches("[a-f0-9]{64}")) {
-                    TextView reply = text("Responder", 13, MUTED, true);
+                    TextView reply = text(tr("Responder"), 13, MUTED, true);
                     reply.setPadding(0, dp(8), dp(8), dp(8));
                     reply.setOnClickListener(v -> selectReply(item)); card.addView(reply);
                 }
                 if (attachment && !item.optString("id").isEmpty()) {
                     final String attachmentId = item.optString("id");
-                    final String attachmentName = safeName(item.optString("name", "arquivo"));
+                    final String attachmentName = safeName(item.optString("name", tr("arquivo")));
                     final String attachmentMime = safeMime(item.optString("mime", "application/octet-stream"));
-                    Button save = new Button(this); save.setAllCaps(false); save.setText("Salvar arquivo");
+                    Button save = new Button(this); save.setAllCaps(false); save.setText(tr("Salvar arquivo"));
                     save.setOnClickListener(v -> saveAttachment(attachmentId, attachmentName, attachmentMime));
                     card.addView(save);
                     String deliveryState = item.optString("delivery", "waiting");
                     boolean pending = sent && deliveryState.equals("queued");
-                    Button remove = new Button(this); remove.setAllCaps(false); remove.setText(pending ? "Cancelar envio" : "Excluir arquivo");
+                    Button remove = new Button(this); remove.setAllCaps(false); remove.setText(pending ? tr("Cancelar envio") : tr("Excluir arquivo"));
                     remove.setOnClickListener(v -> deleteAttachment(attachmentId, pending));
                     card.addView(remove);
                 }
@@ -1057,29 +1086,29 @@ public final class MainActivity extends Activity {
         final JSONObject c = currentConversation; final String id = conversation;
         if (c == null || id == null) return;
         String local = c.optString("local_fingerprint", ""), peer = c.optString("peer_fingerprint", "");
-        if (local.isEmpty() || peer.isEmpty()) { alert("Verificação indisponível", "Aguarde a identidade do contato chegar para comparar as fingerprints."); return; }
+        if (local.isEmpty() || peer.isEmpty()) { alert(tr("Verificação indisponível"), tr("Aguarde a identidade do contato chegar para comparar as fingerprints.")); return; }
         LinearLayout fingerprints = new LinearLayout(this); fingerprints.setOrientation(LinearLayout.VERTICAL);
-        fingerprints.addView(fingerprintBlock("Sua fingerprint:", local)); fingerprints.addView(fingerprintBlock("Fingerprint do contato:", peer));
-        showDialog(new CardBuilder().setTitle("Compare as duas fingerprints")
-            .setMessage("Por um canal independente ou pessoalmente, confirme que estes valores são iguais nos dois aparelhos. A conversa só será liberada após a confirmação dos dois lados.").setView(fingerprints)
-            .setNegativeButton("Ainda não conferi", null).setPositiveButton("Comparei as duas", (d, w) ->
+        fingerprints.addView(fingerprintBlock(tr("Sua fingerprint:"), local)); fingerprints.addView(fingerprintBlock(tr("Fingerprint do contato:"), peer));
+        showDialog(new CardBuilder().setTitle(tr("Compare as duas fingerprints"))
+            .setMessage(tr("Por um canal independente ou pessoalmente, confirme que estes valores são iguais nos dois aparelhos. A conversa só será liberada após a confirmação dos dois lados.")).setView(fingerprints)
+            .setNegativeButton(tr("Ainda não conferi"), null).setPositiveButton(tr("Comparei as duas"), (d, w) ->
                 call("confirm_fingerprints", args("relation", id), result -> { if (result != null && id.equals(conversation)) refreshConversation(); }, false)).create());
     }
     private String displayState(String state) {
         switch (state) {
-            case "connected": return "Conectado";
-            case "verified": return "Contato verificado";
-            case "waiting": case "queued": return "Aguardando conexão";
-            case "delivered": return "Entregue";
-            case "expired": return "Prazo de entrega expirado";
-            case "invite_expired": return "Convite expirado. Encerre a relação e peça outro convite.";
-            case "invite_used": return "Este convite já foi utilizado. Encerre esta conversa e peça um novo convite.";
-            case "key_changed": return "Chave alterada";
-            case "identity_unavailable": return "Identidade onion indisponível";
-            case "blocked": return "Bloqueado";
-            case "awaiting_join": return "Aguardando confirmação do convite. Verifique se os dois aparelhos estão conectados ao Tor.";
-            case "awaiting_peer": return "Aguardando confirmação do contato";
-            default: return "Pendente de verificação";
+            case "connected": return tr("Conectado");
+            case "verified": return tr("Contato verificado");
+            case "waiting": case "queued": return tr("Aguardando conexão");
+            case "delivered": return tr("Entregue");
+            case "expired": return tr("Prazo de entrega expirado");
+            case "invite_expired": return tr("Convite expirado. Encerre a relação e peça outro convite.");
+            case "invite_used": return tr("Este convite já foi utilizado. Encerre esta conversa e peça um novo convite.");
+            case "key_changed": return tr("Chave alterada");
+            case "identity_unavailable": return tr("Identidade onion indisponível");
+            case "blocked": return tr("Bloqueado");
+            case "awaiting_join": return tr("Aguardando confirmação do convite. Verifique se os dois aparelhos estão conectados ao Tor.");
+            case "awaiting_peer": return tr("Aguardando confirmação do contato");
+            default: return tr("Pendente de verificação");
         }
     }
 }
