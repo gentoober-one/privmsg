@@ -21,6 +21,10 @@ public final class AndroidBackend implements PrivmsgBackend {
     private boolean transportRegistered;
     private static final int MAX_CONTACTS = 16;
     private final java.util.Map<String, ArtiBackend> connections = new java.util.HashMap<>();
+    // Always acquire lifecycle before this monitor. Network callbacks only use
+    // this monitor, so starting a different relation cannot block them.
+    private final Object lifecycle = new Object();
+    private final Set<String> initializing = new HashSet<>();
 
     public AndroidBackend(Context c) throws Exception {
         context = c;
@@ -44,6 +48,7 @@ public final class AndroidBackend implements PrivmsgBackend {
     private JSONObject contacts() throws Exception { return state.getJSONObject("contacts"); }
     private JSONObject contact(String id) throws Exception {
         if (id == null || !id.matches("[a-f0-9]{64}")) throw new Exception("relação inválida");
+        if (initializing.contains(id)) throw new Exception("relação em preparação");
         return contacts().getJSONObject(id);
     }
     private void save() throws Exception { try { store.save(state); } catch (Exception e) { state = store.load(); throw e; } }
@@ -61,16 +66,54 @@ public final class AndroidBackend implements PrivmsgBackend {
         ArtiBackend existing = connections.get(id);
         if (existing != null) {
             try { existing.getOnion(); return existing; }
-            catch (java.io.IOException unavailable) { connections.remove(id); existing.close(); }
+            catch (java.io.IOException unavailable) { connections.remove(id); closeOutsideMonitor(existing::close); }
         }
         ArtiBackend candidate = new ArtiBackend(context,id, data -> receive(id,data));
-        try { candidate.start(); connections.put(id, candidate); return candidate; }
-        catch (Exception e) { candidate.close(); throw e; }
+        // Caller holds lifecycle, preventing block/end/another start until the
+        // worker has really exited, even if the caller is interrupted.
+        final Throwable[] failure = new Throwable[1];
+        final boolean[] done = new boolean[1];
+        Thread starter = new Thread(() -> {
+            try { candidate.start(); }
+            catch (Throwable error) { failure[0] = error; try { candidate.close(); } catch (Throwable ignored) {} }
+            finally { synchronized (AndroidBackend.this) { done[0] = true; AndroidBackend.this.notifyAll(); } }
+        }, "privmsg-onion-start");
+        starter.setDaemon(true); starter.start();
+        boolean interrupted = false;
+        while (!done[0]) {
+            try { wait(); } catch (InterruptedException e) { interrupted = true; }
+        }
+        interrupted |= Thread.interrupted();
+        if (interrupted) {
+            // Do not publish an invitation whose owner has gone away. Wait for
+            // shutdown before permitting lifecycle operations on this key.
+            if (failure[0] == null) closeOutsideMonitor(candidate::close);
+            Thread.interrupted();
+            throw new InterruptedException("Inicialização interrompida");
+        }
+        if (failure[0] != null) {
+            if (failure[0] instanceof Exception) throw (Exception) failure[0];
+            throw new Exception("Falha ao iniciar conexão", failure[0]);
+        }
+        connections.put(id, candidate); return candidate;
+    }
+    // Caller holds lifecycle and this monitor. Keep lifecycle reserved until
+    // close actually completes, but allow callbacks for other relations.
+    private void closeOutsideMonitor(Runnable close) {
+        final boolean[] done=new boolean[1];
+        Thread worker=new Thread(() -> {
+            try { close.run(); }
+            finally { synchronized(AndroidBackend.this) { done[0]=true; AndroidBackend.this.notifyAll(); } }
+        },"privmsg-onion-close");
+        worker.setDaemon(true);worker.start();
+        boolean interrupted=false;
+        while(!done[0])try { wait(); } catch(InterruptedException e) { interrupted=true; }
+        if(interrupted)Thread.currentThread().interrupt();
     }
     private void closeAllConnections() {
         java.util.List<ArtiBackend> current = new java.util.ArrayList<>(connections.values());
         connections.clear();
-        for (ArtiBackend connection : current) connection.close();
+        closeOutsideMonitor(() -> { for (ArtiBackend connection : current) connection.close(); });
     }
     private void restartOtherConnections(String excluded) throws Exception {
         JSONObject all = contacts();
@@ -88,7 +131,17 @@ public final class AndroidBackend implements PrivmsgBackend {
         ArtiBackend.registerKnownRelations(context, ids);
         transportRegistered = true;
     }
-    @Override public synchronized JSONObject call(String action, JSONObject args) throws Exception {
+    @Override public JSONObject call(String action, JSONObject args) throws Exception {
+        try {
+            if ("create_invite".equals(action) || "accept_invite".equals(action) || "block".equals(action) || "end".equals(action)) {
+                synchronized (lifecycle) { synchronized (this) { return callLocked(action,args); } }
+            }
+            synchronized (this) { return callLocked(action,args); }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt(); throw interrupted;
+        }
+    }
+    private JSONObject callLocked(String action, JSONObject args) throws Exception {
         ensureTransportRegistered();
         switch (action) {
             case "status": return status();
@@ -111,6 +164,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         JSONArray result = new JSONArray(); JSONObject all = contacts();
         for (java.util.Iterator<String> i = all.keys(); i.hasNext();) {
             String id=i.next(); JSONObject c=all.getJSONObject(id);
+            if (initializing.contains(id)) continue;
             result.put(new JSONObject().put("id",id).put("alias",c.getString("alias")).put("state",contactState(id,c)));
             if (!c.optBoolean("blocked")) schedulePump(id);
         }
@@ -133,21 +187,30 @@ public final class AndroidBackend implements PrivmsgBackend {
         if (contacts().length() >= MAX_CONTACTS) throw new Exception("Limite de contatos atingido");
         String id=randomId(); OpenPgp g=pgp(id); String fpr=g.generate();
         JSONObject c=fresh(label).put("local_fpr",fpr).put("token",randomId()).put("invite_expires",now()+INVITE_AGE).put("invite_used",false);
+        String token=c.getString("token"); long expires=c.getLong("invite_expires");
+        initializing.add(id);
+        try {
         contacts().put(id,c); save();
         try {
             ArtiBackend connection = activate(id);
+            // Another callback may have failed to save and reloaded state while
+            // the backend monitor was released for startup.
+            c=contacts().getJSONObject(id);
+            if (!fpr.equals(c.optString("local_fpr")) || !token.equals(c.optString("token")) || c.optLong("invite_expires")!=expires || c.optBoolean("invite_used",true) || c.optBoolean("blocked")) throw new Exception("convite indisponível");
             JSONObject body=new JSONObject().put("v",1).put("conversation",id).put("onion",connection.getOnion())
                 .put("fingerprint",fpr).put("token",c.getString("token")).put("expires",c.getLong("invite_expires"));
             JSONObject wrapper=new JSONObject().put("public_key",b64(g.exportPublic(fpr))).put("signed",b64(g.sign(bytes(body),fpr)));
             return okay().put("invite","privmsg1:"+b64(bytes(wrapper)));
         } catch (Exception e) {
-            c.put("blocked",true); save();
+            JSONObject current=contacts().optJSONObject(id);
+            if (current != null) { current.put("blocked",true); save(); }
             closeAllConnections();
             try { GpgEngine.deleteRelation(context,id); ArtiBackend.deleteRelation(context,id); contacts().remove(id); save(); }
             catch(Exception cleanup) { /* Keep blocked state for explicit cleanup. */ }
             finally { restartOtherConnections(id); }
             throw e;
         }
+        } finally { initializing.remove(id); }
     }
     private JSONObject acceptInvite(String label,String invite) throws Exception {
         if (!state.optBoolean("profile") || invite == null || !invite.startsWith("privmsg1:") || invite.length()>180000) throw new Exception("convite inválido");
@@ -170,21 +233,25 @@ public final class AndroidBackend implements PrivmsgBackend {
             body.optLong("expires")<=now() || body.optLong("expires")>now()+INVITE_AGE+300 ||
             !body.optString("token").matches("[a-f0-9]{64}") || !body.optString("onion").matches("[a-z2-7]{56}\\.onion")) throw new Exception("convite inválido");
         String local=g.generate(); c=fresh(label).put("local_fpr",local).put("peer_fpr",peer).put("peer_onion",body.getString("onion"));
+        initializing.add(id);
         contacts().put(id,c); save();
             ArtiBackend connection = activate(id);
+            c=contacts().getJSONObject(id);
+            if (!local.equals(c.optString("local_fpr")) || !peer.equals(c.optString("peer_fpr")) || !body.getString("onion").equals(c.optString("peer_onion")) || c.optBoolean("blocked")) throw new Exception("contato indisponível");
             JSONObject join=envelope(id,c,"join").put("token",body.getString("token")).put("onion",connection.getOnion());
             byte[] cipher=g.seal(join,local,peer);
             JSONObject packet=new JSONObject().put("kind","join").put("public_key",b64(g.exportPublic(local))).put("payload",b64(cipher));
             c.put("pending_join",b64(bytes(packet))).put("join_id",join.getString("id")); save();
             schedulePump(id); return okay().put("relation",id);
         } catch (Exception e) {
-            if (c != null) { c.put("blocked",true); save(); }
+            JSONObject current=contacts().optJSONObject(id);
+            if (current != null) { current.put("blocked",true); save(); }
             closeAllConnections();
             try { GpgEngine.deleteRelation(context,id); ArtiBackend.deleteRelation(context,id); contacts().remove(id); save(); }
             catch(Exception cleanup) { /* Keep blocked state for explicit cleanup. */ }
             finally { restartOtherConnections(id); }
             throw e;
-        }
+        } finally { initializing.remove(id); }
     }
 
     private JSONObject conversation(String id) throws Exception {
@@ -229,7 +296,7 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     private JSONObject block(String id) throws Exception {
         JSONObject c=contact(id); c.put("blocked",true); save();
-        ArtiBackend connection=connections.remove(id); if (connection!=null) connection.close();
+        ArtiBackend connection=connections.remove(id); if (connection!=null) closeOutsideMonitor(connection::close);
         return okay();
     }
     private JSONObject end(String id) throws Exception {
@@ -248,6 +315,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         if (!pumping.add(id)) { pumpRequested.add(id); return; }
         Thread worker=new Thread(() -> {
             try { pump(id); }
+            catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
             catch(Exception ignored) { /* retain encrypted queue for retry */ }
             finally { synchronized (AndroidBackend.this) {
                 pumping.remove(id);
@@ -260,13 +328,13 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     private void pump(String id) throws Exception {
         JSONObject c; ArtiBackend network;
-        synchronized (this) {
+        synchronized (lifecycle) { synchronized (this) {
             c=contact(id);
             if(c.optBoolean("blocked") || c.optBoolean("key_changed")) return;
             network=activate(id);
             syncPersistence();
             c=new JSONObject(c.toString());
-        }
+        } }
         if (!c.has("peer_onion")) return;
         OpenPgp g=pgp(id);
         if (c.has("pending_join")) {

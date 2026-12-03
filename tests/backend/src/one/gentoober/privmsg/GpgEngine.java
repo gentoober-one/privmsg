@@ -20,6 +20,6 @@ public class GpgEngine {
     command.addAll(args); Process p=new ProcessBuilder(command).start();
     ByteArrayOutputStream out=new ByteArrayOutputStream(), err=new ByteArrayOutputStream();
     Thread t1=new Thread(()->{try{p.getInputStream().transferTo(out);}catch(Exception e){}}); Thread t2=new Thread(()->{try{p.getErrorStream().transferTo(err);}catch(Exception e){}}); t1.start();t2.start();
-    try {p.getOutputStream().write(input);p.getOutputStream().close(); Result r=new Result();r.exitCode=p.waitFor();t1.join();t2.join();r.stdout=out.toByteArray();r.status=err.toString("UTF-8");return r;} catch(InterruptedException e){throw new IOException(e);}
+    try {p.getOutputStream().write(input);p.getOutputStream().close(); Result r=new Result();r.exitCode=p.waitFor();t1.join();t2.join();r.stdout=out.toByteArray();r.status=err.toString("UTF-8");return r;} catch(InterruptedException e){Thread.currentThread().interrupt();p.destroy();throw new IOException(e);}
   }
 }

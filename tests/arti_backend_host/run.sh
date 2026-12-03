@@ -24,6 +24,8 @@ java -jar /tmp/privmsg-android-build/ecj.jar -17 -encoding UTF-8 -classpath "$TE
  tests/arti_backend_host/src/android/content/pm/ApplicationInfo.java tests/arti_backend_host/src/android/content/Context.java \
  tests/arti_backend_host/src/android/system/*.java tests/arti_backend_host/src/one/gentoober/privmsg/*.java \
  app/src/main/java/one/gentoober/privmsg/ArtiBackend.java
+java -cp "$TEST_DIR/classes:$TEST_DIR/json.jar" one.gentoober.privmsg.ArtiStateVisibilityTest
+if [ "${ARTI_VISIBILITY_ONLY:-0}" = 1 ]; then exit; fi
 if [ "${ARTI_TEST_ONLY:-0}" = 1 ]; then
  java -Dprivmsg.quick=true -cp "$TEST_DIR/classes:$TEST_DIR/json.jar" one.gentoober.privmsg.ArtiBackendTest "$TEST_DIR" "$TEST_DIR/bin"
 elif [ "${ARTI_QUICK:-0}" = 1 ]; then

@@ -17,3 +17,9 @@ Usar exclusivamente identidades e mensagens fictícias; não testar com perfil o
 Se um ensaio desta mesma sessão deixou a relação sintética `ParEnsaio` bloqueada e o defeito foi corrigido, o operador que comprovou a origem pode retomar com `resume_after_fix.py`, passando `--adb`, `--serial` e `--confirm-synthetic-relation`. A retomada cancela se houver outra relação, se o alias ou estado divergirem, ou se não conseguir comprovar que o perfil ficou vazio após o encerramento. Ela mantém temporariamente a tela ligada por USB durante a limpeza e o ensaio seguinte, registrando e restaurando o valor anterior em `finally`; se o valor tiver sido alterado externamente, preserva a alteração. A origem da relação não é provada criptograficamente pelo script: a confirmação explícita depende do acompanhamento do operador.
 
 `python3 tests/device_peer/test_resume.py` verifica em host que contatos divergentes ou múltiplos não recebem toques e que a configuração temporária permanece ativa durante o subprocesso.
+
+`visible_demo.py` prepara um peer Linux efêmero e cria no aplicativo já instalado uma relação sintética chamada `Teste Linux`. O script só executa confirmação automática para essa relação criada por ele, compara fingerprints dos dois lados e envia uma mensagem sintética em cada direção. Antes de aceitar, verifica em memória o SHA-256 do convite inserido em blocos de 100 caracteres; aborta caso ele não corresponda. Ele não apaga, bloqueia ou abre outros contatos, nem apaga a relação sintética após o teste. Quando o processo termina, o peer e suas chaves temporárias deixam de existir e a conversa criada no telefone não poderá mais receber mensagens desse peer. Use `--hold-seconds` para manter o peer online por um período após a demonstração; não use essa confirmação automática com contatos reais.
+
+```sh
+python3 tests/device_peer/visible_demo.py --adb "$PWD/tools/adb-windows" --serial SERIAL --stay-awake-usb --hold-seconds 300
+```

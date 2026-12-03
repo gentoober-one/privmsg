@@ -16,6 +16,13 @@ public class TorBackend {
     static volatile CountDownLatch stallEntered;
     static volatile CountDownLatch stallRelease;
     static volatile CountDownLatch sentFrames;
+    static volatile Context stallStartContext;
+    static volatile CountDownLatch stallStartEntered;
+    static volatile CountDownLatch stallStartRelease;
+    static volatile boolean failStalledStart;
+    static volatile Context stallCloseContext;
+    static volatile CountDownLatch stallCloseEntered;
+    static volatile CountDownLatch stallCloseRelease;
     // Simulate a peer that refuses large attachment frames but accepts text
     // and small files, without inspecting encrypted application content.
     static volatile boolean rejectLargePayloads;
@@ -27,14 +34,25 @@ public class TorBackend {
     private final Handler receiver;
     private String onion;
     public TorBackend(Context c,String relation,Handler h) {context=c;this.relation=relation;receiver=h;}
-    public void start() {
+    public void start() throws Exception {
+        if (stallStartContext == context) {
+            stallStartEntered.countDown();
+            if (!stallStartRelease.await(15, TimeUnit.SECONDS)) throw new Exception("start stall timeout");
+            if (failStalledStart) throw new Exception("synthetic start failure");
+        }
         int n=COUNTER.getAndIncrement();
         onion = IDENTITIES.computeIfAbsent(context.getFilesDir().toString() + relation, x -> "a".repeat(54) + "abcdefghijklmnopqrstuvwxyz234567".charAt(n) + "d.onion");
         NETWORK.put(onion,this);
     }
     public String getOnion() throws java.io.IOException { if (onion == null) throw new java.io.IOException("offline"); return onion; }
     public static void deleteRelation(Context c, String relation) { IDENTITIES.remove(c.getFilesDir().toString() + relation); }
-    public void close() { if (onion != null) NETWORK.remove(onion,this); }
+    public void close() {
+        if (stallCloseContext == context) {
+            stallCloseEntered.countDown();
+            try { stallCloseRelease.await(15,TimeUnit.SECONDS); } catch(InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        if (onion != null) NETWORK.remove(onion,this);
+    }
     public static byte[] inject(Context c, byte[] frame) throws Exception {
         for (TorBackend endpoint : NETWORK.values()) if(endpoint.context == c) return endpoint.receiver.receive(frame);
         throw new Exception("offline");

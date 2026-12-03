@@ -1,0 +1,14 @@
+# Sonda isolada da tela de convite
+
+Esta sonda compila a `MainActivity` real com um backend substituto em um pacote independente, `one.gentoober.inviteuitest`. Ela não acessa o aplicativo principal, Tor ou chaves reais. Testa o convite sintético incompleto, uma falha assíncrona simulada, a preservação dos dois campos e uma nova tentativa bem-sucedida. A validação criptográfica é coberta pelos testes de backend, não pela sonda de interface.
+
+Com o dispositivo desbloqueado e a tela livre:
+
+```sh
+./tests/device_invite_ui/build.sh
+./tools/adb-windows -s SERIAL install -r /tmp/privmsg-invite-ui-probe/dist/inviteuitest.apk
+./tools/adb-windows -s SERIAL shell am instrument -w one.gentoober.inviteuitest/one.gentoober.privmsg.InviteUiProbe
+./tools/adb-windows -s SERIAL uninstall one.gentoober.inviteuitest
+```
+
+Em 3 de dezembro de 2026, a sonda passou no Galaxy S20 FE conectado e seu pacote foi removido depois da execução.

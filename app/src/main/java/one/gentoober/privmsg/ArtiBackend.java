@@ -24,7 +24,9 @@ public final class ArtiBackend implements AutoCloseable {
     private static final Semaphore GLOBAL_SLOTS=new Semaphore(16);
     private static final LinkedHashMap<String,ArtiBackend> RELATIONS=new LinkedHashMap<>();
     private static final Set<String> KNOWN=new HashSet<>();
-    private static final Set<String> UNUSABLE=new HashSet<>();
+    // Status reads must not wait for the transport lock while another onion
+    // service is starting. Mutations remain serialized by LOCK.
+    private static final Set<String> UNUSABLE=java.util.concurrent.ConcurrentHashMap.newKeySet();
     // A legacy validation can fail for a transient process/IO error; retry at
     // most once per app process to avoid cycling other contacts indefinitely.
     private static final Map<String,Long> RETRY_VALIDATION=new HashMap<>();
@@ -130,7 +132,7 @@ public final class ArtiBackend implements AutoCloseable {
     }
     /** Whether a persisted relation needs identity verification or recovery. */
     public static boolean identityUnavailable(String id) {
-        synchronized(LOCK) { return validId(id) && UNUSABLE.contains(id); }
+        return validId(id) && UNUSABLE.contains(id);
     }
     private static void retryLegacyValidation(String id) throws Exception {
         Long after=RETRY_VALIDATION.get(id);

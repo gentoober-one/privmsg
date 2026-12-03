@@ -82,7 +82,9 @@ public final class MainActivity extends Activity {
                 if (!quiet && progress != null) { progress.dismiss(); progress = null; }
                 if (destroyed) return;
                 if (value == null || !value.optBoolean("ok", false)) {
-                    if (!quiet) alert("Não foi possível concluir", "Verifique a conexão e tente novamente. Os detalhes não foram registrados no aplicativo.");
+                    if (!quiet) alert("Não foi possível concluir", action.equals("accept_invite")
+                            ? "Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se o Tor está disponível."
+                            : "Verifique a conexão e tente novamente. Os detalhes não foram registrados no aplicativo.");
                     callback.accept(null);
                 } else callback.accept(value);
             });
@@ -210,15 +212,21 @@ public final class MainActivity extends Activity {
         LinearLayout fields = new LinearLayout(this); fields.setPadding(dp(20), 0, dp(20), 0); fields.setOrientation(LinearLayout.VERTICAL);
         final EditText alias = input("Apelido para este contato");
         final EditText invitation = input("Cole o convite recebido"); fields.addView(alias); fields.addView(invitation);
-        new AlertDialog.Builder(this).setTitle("Aceitar convite").setView(fields).setNegativeButton("Cancelar", null).setPositiveButton("Aceitar", (d, w) -> {
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Aceitar convite").setView(fields)
+            .setNegativeButton("Cancelar", null).setPositiveButton("Aceitar", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String name = alias.getText().toString().trim(), code = invitation.getText().toString().trim();
             if (name.isEmpty() || code.isEmpty()) { alert("Dados incompletos", "Informe um apelido e o convite recebido."); return; }
-            JSONObject request = args("alias", name); try { request.put("invite", code); } catch (Exception ignored) { }
+            if (!InviteInput.looksComplete(code)) { alert("Convite incompleto ou inválido", "Confira se você copiou o convite inteiro e tente novamente."); return; }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            JSONObject request = args("alias", name); try { request.put("invite", code); } catch (Exception ignoredException) { }
             call("accept_invite", request, result -> {
-                if (result == null) return;
+                if (result == null) { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true); return; }
+                dialog.dismiss();
                 String id = result.optString("relation", ""); if (id.isEmpty()) loadHome(); else openConversation(id);
             }, false);
-        }).show();
+        }));
+        dialog.show();
     }
     private void openConversation(String id) {
         conversation = id;
