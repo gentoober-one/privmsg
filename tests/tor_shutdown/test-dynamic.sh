@@ -10,7 +10,7 @@ unzip -p "$CACHE/tor.aar" classes.jar > "$WORK/tor.jar"
 java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$WORK/tor.jar" -d "$WORK/classes" \
  tests/tor_shutdown/src/android/content/*.java tests/tor_shutdown/src/android/os/*.java tests/tor_shutdown/src/android/system/*.java \
  tests/tor_shutdown/src/org/torproject/jni/TorService.java \
- app/src/main/java/one/gentoober/privmsg/TorBackend.java tests/tor_shutdown/src/one/gentoober/privmsg/TorDynamicTest.java
+ app/src/main/java/one/gentoober/privmsg/OnionAddress.java app/src/main/java/one/gentoober/privmsg/TorBackend.java tests/tor_shutdown/src/one/gentoober/privmsg/TorDynamicTest.java
 python3 - "$WORK" <<'PY'
 import os, subprocess, sys, time
 work=sys.argv[1]

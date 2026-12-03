@@ -101,7 +101,7 @@ public final class ArtiBackend implements AutoCloseable {
         for(byte b:value)out.append(String.format(java.util.Locale.ROOT,"%02x",b & 255));return out.toString();
     }
     private static boolean validId(String id) {return id!=null && id.matches("[a-f0-9]{64}");}
-    private static boolean validOnion(String host) {return host!=null && host.matches("[a-z2-7]{55}d\\.onion");}
+    private static boolean validOnion(String host) {return OnionAddress.valid(host);}
     private static boolean validAuthKey(String value) {return value!=null && value.matches("[A-Z2-7]{51}[AQ]");}
 
     private static String base32(byte[] bytes,int offset,int length) {

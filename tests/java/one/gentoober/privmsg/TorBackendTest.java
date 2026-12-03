@@ -10,7 +10,7 @@ public final class TorBackendTest {
         if (TorBackend.parseSocksPort("\"127.0.0.1:9050\"") != 9050) throw new AssertionError("loopback listener not parsed");
         for (String listener : new String[]{"", "\"0.0.0.0:9050\"", "\"127.0.0.1:99999\"", "\"127.0.0.1:1\" \"127.0.0.1:2\""})
             if (TorBackend.parseSocksPort(listener) != 0) throw new AssertionError("unsafe listener accepted");
-        final String host = new String(new char[55]).replace('\0', 'a') + "d.onion";
+        final String host = "d573yaiy5tu4qm777cyzcui7gf5jaa5jspe5lk3dbd5pv5lyxcvgy4yd.onion";
         final AtomicReference<Throwable> error = new AtomicReference<Throwable>();
         final ServerSocket proxy = new ServerSocket(0, 1, InetAddress.getByAddress(new byte[]{127,0,0,1}));
         Thread thread = new Thread(new Runnable() { public void run() {

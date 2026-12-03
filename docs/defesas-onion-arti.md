@@ -6,6 +6,8 @@ O TOML também solicita ao ponto de introdução `rate_limit_at_intro = [25, 200
 
 A configuração de exemplo do Arti descreve `enable_pow`, mas o binário ARM64 distribuído nesta árvore foi construído sem a feature `hs-pow-full`. Ativá-la apenas no TOML faria a configuração falhar. Não há, portanto, defesa de proof of work ativada por esta mudança. O `SafeSocks` é uma opção do C Tor e não foi simplesmente transposto para Arti: as conexões deste aplicativo continuam exigindo nomes onion v3 e passam o nome ao proxy SOCKS local, sem resolução DNS do destino no código do aplicativo. Isso não prova a ausência de qualquer vazamento no sistema inteiro.
 
+Convites, joins e transporte compartilham a mesma validação de endereço onion v3. Se o fornecedor criptográfico da plataforma oferecer `SHA3-256`, a verificação também compara o checksum definido pela [especificação Tor](https://spec.torproject.org/rend-spec/encoding-onion-addresses.html). Android não garante esse algoritmo em todos os aparelhos e versões aceitos, inclusive Android 10/API 29: quando ele não está disponível, o aplicativo valida apenas formato e versão antes de encaminhar ao Tor, que ainda verifica o checksum. Portanto a rejeição antecipada de um checksum incorreto não é garantida nesse caso. `tests/onion_address/run.sh` testa os vetores oficiais, alterações e o fallback com fornecedor ausente.
+
 Para verificar o TOML emitido para duas relações com um executável Arti 2.9.0 de Linux compilado com suporte a serviços onion, execute:
 
 ```sh

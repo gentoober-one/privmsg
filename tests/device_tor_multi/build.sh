@@ -11,7 +11,7 @@ TOOLS="$CACHE/sdk/android-15"
 unzip -p "$CACHE/tor.aar" classes.jar > "$WORK/tor.jar"
 unzip -p "$CACHE/localbroadcast.aar" classes.jar > "$WORK/localbroadcast.jar"
 unzip -p "$CACHE/tor.aar" jni/arm64-v8a/libtor.so > "$WORK/lib/arm64-v8a/libtor.so"
-java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$WORK/tor.jar:$WORK/localbroadcast.jar" -d "$WORK/classes" app/src/main/java/one/gentoober/privmsg/TorBackend.java tests/device_tor_multi/src/one/gentoober/privmsg/*.java
+java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$WORK/tor.jar:$WORK/localbroadcast.jar" -d "$WORK/classes" app/src/main/java/one/gentoober/privmsg/OnionAddress.java app/src/main/java/one/gentoober/privmsg/TorBackend.java tests/device_tor_multi/src/one/gentoober/privmsg/*.java
 (cd "$WORK/classes" && zip -qr "$WORK/app.jar" .)
 java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/app.jar" "$WORK/tor.jar" "$WORK/localbroadcast.jar"
 "$TOOLS/aapt" package -f -M "$ROOT/tests/device_tor_multi/AndroidManifest.xml" -I "$SDK" -F "$WORK/unsigned.apk"

@@ -28,7 +28,7 @@ unzip -p "$CACHE/tor.aar" jni/arm64-v8a/libtor.so > "$WORK/lib/arm64-v8a/libtor.
 java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$WORK/tor.jar:$WORK/localbroadcast.jar" -d "$WORK/classes" \
  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java tests/common/src/one/gentoober/privmsg/MessageNotifications.java "$WORK/backend-src/one/gentoober/privmsg/AndroidBackend.java" \
  app/src/main/java/one/gentoober/privmsg/OpenPgp.java app/src/main/java/one/gentoober/privmsg/GpgEngine.java \
- app/src/main/java/one/gentoober/privmsg/SecureStore.java app/src/main/java/one/gentoober/privmsg/TorBackend.java app/src/main/java/one/gentoober/privmsg/ArtiBackend.java \
+ app/src/main/java/one/gentoober/privmsg/SecureStore.java app/src/main/java/one/gentoober/privmsg/OnionAddress.java app/src/main/java/one/gentoober/privmsg/TorBackend.java app/src/main/java/one/gentoober/privmsg/ArtiBackend.java \
  app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/DirectorySync.java app/src/main/java/one/gentoober/privmsg/SocketFailureClassifier.java \
  tests/instrumentation/src/one/gentoober/privmsg/InstrumentProbe.java tests/instrumentation/src/one/gentoober/privmsg/FixtureProvider.java
 (cd "$WORK/classes" && zip -qr "$WORK/classes.jar" .)

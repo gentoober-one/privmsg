@@ -33,7 +33,7 @@ public final class DropHarnessTest {
             proxy.setDaemon(true);proxy.start();
             TorBackend backend=new TorBackend(new Context(new File(args[0],"context")),"a".repeat(64), data -> data);
             Field socks=TorBackend.class.getDeclaredField("socks");socks.setAccessible(true);socks.setInt(backend,server.getLocalPort());
-            String host="a".repeat(55)+"d.onion";
+            String host="d573yaiy5tu4qm777cyzcui7gf5jaa5jspe5lk3dbd5pv5lyxcvgy4yd.onion";
             TorBackend.dropPayload="target";TorBackend.dropNext.set(true);
             byte[] normal="{\"payload\":\"other\"}".getBytes(StandardCharsets.UTF_8);
             if(!new String(backend.send(host,normal),StandardCharsets.US_ASCII).equals("ok") || TorBackend.lost.getCount()!=1) throw new AssertionError("incorrect receipt dropped");

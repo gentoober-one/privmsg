@@ -6,6 +6,9 @@ import android.app.NotificationManager;
 import android.app.AlertDialog;
 import android.app.ProgressDialog;
 import android.content.Intent;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
@@ -17,6 +20,7 @@ import android.os.Bundle;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
@@ -27,6 +31,7 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import org.json.JSONArray;
@@ -215,11 +220,69 @@ public final class MainActivity extends Activity {
                     if (result == null) return;
                     String invite = result.optString("invite", "");
                     if (invite.isEmpty()) { alert("Convite indisponível", "Não foi possível criar o convite."); return; }
-                    Intent share = new Intent(Intent.ACTION_SEND); share.setType("text/plain"); share.putExtra(Intent.EXTRA_TEXT, invite);
-                    startActivity(Intent.createChooser(share, "Compartilhar convite privado"));
                     loadHome();
+                    showInviteOptions(invite);
                 }, false);
             }).show();
+    }
+    private void showInviteOptions(String invite) {
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Convite privado")
+            .setMessage("Quem tiver este convite pode tentar usá-lo. Compartilhe apenas por um canal privado. Ao copiar ou compartilhar, outros aplicativos e o histórico da área de transferência podem guardar uma cópia.")
+            .setPositiveButton("Compartilhar", (d,w) -> {
+                Intent share=new Intent(Intent.ACTION_SEND); share.setType("text/plain"); share.putExtra(Intent.EXTRA_TEXT,invite);
+                startActivity(Intent.createChooser(share,"Compartilhar convite privado"));
+            })
+            .setNeutralButton("Mostrar QR", (d,w) -> showInviteQr(invite))
+            .setNegativeButton("Copiar", (d,w) -> copyInvite(invite))
+            .create();
+        if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+    }
+    private void copyInvite(String invite) {
+        ClipboardManager clipboard=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        if(clipboard==null) { alert("Não foi possível copiar","Compartilhe o convite por um canal privado."); return; }
+        clipboard.setPrimaryClip(inviteClip(invite));
+        alert("Convite copiado","A área de transferência ou outros aplicativos podem manter uma cópia. Apague-a quando terminar.");
+    }
+    static ClipData inviteClip(String invite) {
+        ClipData clip=ClipData.newPlainText("Convite privado",invite);
+        if(Build.VERSION.SDK_INT>=33) {
+            PersistableBundle extras=new PersistableBundle();
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);
+            clip.getDescription().setExtras(extras);
+        }
+        return clip;
+    }
+    private void showInviteQr(String invite) {
+        worker.execute(() -> {
+            android.graphics.Bitmap qr=null;
+            try { qr=InviteQr.encode(invite); } catch(Exception invalid) { /* No invitation contents in errors. */ }
+            final android.graphics.Bitmap value=qr;
+            main.post(() -> {
+                if(destroyed) { if(value!=null)value.recycle(); return; }
+                if(value==null) {
+                    AlertDialog unavailable=new AlertDialog.Builder(this).setTitle("QR indisponível")
+                        .setMessage("Não foi possível exibir este convite em um único QR. Você ainda pode copiá-lo ou compartilhá-lo por um canal privado.")
+                        .setPositiveButton("Copiar",(d,w)->copyInvite(invite))
+                        .setNegativeButton("Compartilhar",(d,w)-> {
+                            Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");share.putExtra(Intent.EXTRA_TEXT,invite);
+                            startActivity(Intent.createChooser(share,"Compartilhar convite privado"));
+                        }).create();
+                    if(unavailable.getWindow()!=null)unavailable.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    unavailable.show();
+                    return;
+                }
+                ImageView image=new ImageView(this); image.setImageBitmap(value); image.setAdjustViewBounds(true);
+                image.setContentDescription("QR do convite privado"); image.setBackgroundColor(Color.WHITE);
+                if(image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)
+                    ((android.graphics.drawable.BitmapDrawable)image.getDrawable()).setFilterBitmap(false);
+                AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Convite privado")
+                    .setMessage("Mostre somente ao contato. Um leitor de QR de outro aplicativo também pode guardar o convite.")
+                    .setView(image).setNegativeButton("Voltar",(d,w)->showInviteOptions(invite)).setPositiveButton("Fechar",null).create();
+                if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                dialog.show();
+            });
+        });
     }
     private void acceptInvite() {
         LinearLayout fields = new LinearLayout(this); fields.setPadding(dp(20), 0, dp(20), 0); fields.setOrientation(LinearLayout.VERTICAL);

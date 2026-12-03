@@ -18,14 +18,14 @@ public final class ArtiBackendTest {
  static void downgrade()throws Exception {
   try(ServerSocket server=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){
    Thread t=new Thread(()->{try(Socket s=server.accept()){InputStream in=s.getInputStream();byte[] hello=new byte[3];new DataInputStream(in).readFully(hello);check(Arrays.equals(hello,new byte[]{5,1,2}),"client must require isolation auth");s.getOutputStream().write(new byte[]{5,0});s.getOutputStream().flush();}catch(Exception e){throw new RuntimeException(e);}});t.start();
-   boolean rejected=false;try{ArtiBackend.sendToSocks(repeat('a').substring(0,55)+"d.onion",new byte[]{1},server.getLocalPort(),A);}catch(IOException e){rejected=true;}t.join();check(rejected,"unauthenticated downgrade accepted");
+   boolean rejected=false;try{ArtiBackend.sendToSocks("d573yaiy5tu4qm777cyzcui7gf5jaa5jspe5lk3dbd5pv5lyxcvgy4yd.onion",new byte[]{1},server.getLocalPort(),A);}catch(IOException e){rejected=true;}t.join();check(rejected,"unauthenticated downgrade accepted");
   }
   System.out.println("PASS: SOCKS exige isolamento e recusa downgrade");
  }
  static void cancelInFlight(Context c)throws Exception {
   try(ServerSocket server=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){
    ArtiBackend owner=new ArtiBackend(c,A,data->data);CountDownLatch accepted=new CountDownLatch(1),done=new CountDownLatch(1);
-   Thread t=new Thread(()->{try{ArtiBackend.sendToSocks(repeat('a').substring(0,55)+"d.onion",new byte[]{1},server.getLocalPort(),A,owner);}catch(IOException expected){}finally{done.countDown();}});t.start();
+   Thread t=new Thread(()->{try{ArtiBackend.sendToSocks("d573yaiy5tu4qm777cyzcui7gf5jaa5jspe5lk3dbd5pv5lyxcvgy4yd.onion",new byte[]{1},server.getLocalPort(),A,owner);}catch(IOException expected){}finally{done.countDown();}});t.start();
    try(Socket pending=server.accept()){accepted.countDown();check(accepted.await(2,TimeUnit.SECONDS),"socket ausente");owner.close();check(done.await(3,TimeUnit.SECONDS),"socket de saída não foi encerrado");}
    t.join();
   }

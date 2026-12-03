@@ -5,13 +5,14 @@ cd "$(dirname "$0")/../.."
 CACHE=${PRIVMSG_ANDROID_CACHE:-/tmp/privmsg-android-build}
 SDK="$CACHE/sdk/android-35/android.jar"
 TOOLS="$CACHE/sdk/android-15"
+ZXING_JAR=$(sh tools/zxing-jar.sh)
 WORK=${PRIVMSG_CONVERSATION_UI_WORK:-/tmp/privmsg-conversation-ui-probe}
 mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/dist"
-java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/classes" \
-  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/InviteInput.java app/src/main/java/one/gentoober/privmsg/MainActivity.java \
+java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$ZXING_JAR" -d "$WORK/classes" \
+  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/InviteInput.java app/src/main/java/one/gentoober/privmsg/InviteQr.java app/src/main/java/one/gentoober/privmsg/MainActivity.java \
   tests/device_invite_ui/src/one/gentoober/privmsg/ConnectionService.java tests/device_conversation_ui/src/one/gentoober/privmsg/BackendProvider.java tests/device_conversation_ui/src/one/gentoober/privmsg/ConversationUiProbe.java
 (cd "$WORK/classes" && zip -qr "$WORK/app.jar" .)
-java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/app.jar"
+java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/app.jar" "$ZXING_JAR"
 "$TOOLS/aapt" package -f -M tests/device_conversation_ui/AndroidManifest.xml -I "$SDK" -F "$WORK/unsigned.apk"
 (cd "$WORK/dex" && zip -q -u "$WORK/unsigned.apk" classes.dex)
 "$TOOLS/zipalign" -f -p 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"

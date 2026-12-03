@@ -23,7 +23,7 @@ java -jar "$ECJ" -17 -encoding UTF-8 -classpath "$TEMP/json.jar:$TEMP/gson.jar" 
  tests/backend/src/one/gentoober/privmsg/GpgEngine.java tests/backend/src/one/gentoober/privmsg/SecureStore.java \
  tests/device_peer/src/one/gentoober/privmsg/TorBackend.java tests/device_peer/src/one/gentoober/privmsg/DevicePeer.java tests/device_peer/src/one/gentoober/privmsg/DropHarnessTest.java \
  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/OpenPgp.java \
- tests/common/src/one/gentoober/privmsg/ArtiBackend.java tests/common/src/one/gentoober/privmsg/MessageNotifications.java tests/common/src/one/gentoober/privmsg/DirectorySync.java tests/common/src/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java
+ tests/common/src/one/gentoober/privmsg/ArtiBackend.java tests/common/src/one/gentoober/privmsg/MessageNotifications.java tests/common/src/one/gentoober/privmsg/DirectorySync.java tests/common/src/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/OnionAddress.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java
 if [ "${1:-}" = "--self-test" ]; then
   java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.DropHarnessTest "$TEMP"
 else

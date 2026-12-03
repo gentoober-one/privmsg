@@ -81,7 +81,7 @@ public final class ReceiveRaceTest {
         String evilFpr=evil.generate();
         OpenPgp receiverPgp=new OpenPgp(new GpgEngine(ctx,a.id));
         evil.importPublic(receiverPgp.exportPublic(a.recipientFpr));
-        JSONObject replacement=new JSONObject().put("v",1).put("conversation",a.id).put("id",hex(998)).put("sender",evilFpr).put("recipient",a.recipientFpr).put("type","join").put("token",hex(997)).put("onion","a".repeat(55)+"d.onion");
+        JSONObject replacement=new JSONObject().put("v",1).put("conversation",a.id).put("id",hex(998)).put("sender",evilFpr).put("recipient",a.recipientFpr).put("type","join").put("token",hex(997)).put("onion","d573yaiy5tu4qm777cyzcui7gf5jaa5jspe5lk3dbd5pv5lyxcvgy4yd.onion");
         byte[] replacementFrame=new JSONObject().put("kind","join").put("public_key",Base64.getUrlEncoder().encodeToString(evil.exportPublic(evilFpr))).put("payload",Base64.getUrlEncoder().encodeToString(evil.seal(replacement,evilFpr,a.recipientFpr))).toString().getBytes(StandardCharsets.UTF_8);
         // A forged replacement must not disrupt an in-flight legitimate message.
         byte[] changing=a.frame(4);Gate change=new Gate(ctx,a.id,"--decrypt");Future<byte[]> f=workers.submit(()->receive(r,a.id,changing));change.waitEntered();

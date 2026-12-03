@@ -23,7 +23,7 @@ printf '%s  %s\n' 3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414
 java -jar /tmp/privmsg-android-build/ecj.jar -17 -encoding UTF-8 -classpath "$TEST_DIR/json.jar" -d "$TEST_DIR/classes" \
  tests/arti_backend_host/src/android/content/pm/ApplicationInfo.java tests/arti_backend_host/src/android/content/Context.java \
  tests/arti_backend_host/src/android/system/*.java tests/arti_backend_host/src/one/gentoober/privmsg/*.java \
- app/src/main/java/one/gentoober/privmsg/ArtiBackend.java
+ app/src/main/java/one/gentoober/privmsg/OnionAddress.java app/src/main/java/one/gentoober/privmsg/ArtiBackend.java
 java -cp "$TEST_DIR/classes:$TEST_DIR/json.jar" one.gentoober.privmsg.ArtiStateVisibilityTest
 if [ "${ARTI_VISIBILITY_ONLY:-0}" = 1 ]; then exit; fi
 if [ "${ARTI_TEST_ONLY:-0}" = 1 ]; then

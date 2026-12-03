@@ -42,7 +42,7 @@ public final class JoinIsolationTest {
         JSONObject contacts=ReceiveRaceTest.state(receiver).getJSONObject("contacts"); String relation=contacts.keys().next();
         JSONObject contact=contacts.getJSONObject(relation); String token=contact.getString("token"), local=contact.getString("local_fpr");
         GpgEngine engine=new GpgEngine(rc,relation); OpenPgp recipient=new OpenPgp(engine); byte[] original=exportAll(engine), localPub=recipient.exportPublic(local);
-        Peer p=new Peer(root,"p",localPub,"a".repeat(55)+"d.onion"), q=new Peer(root,"q",localPub,"b".repeat(55)+"d.onion");
+        Peer p=new Peer(root,"p",localPub,"d573yaiy5tu4qm777cyzcui7gf5jaa5jspe5lk3dbd5pv5lyxcvgy4yd.onion"), q=new Peer(root,"q",localPub,"rmrm3cusegdu37ziuuxqpljkmigrvirrr6u3g4c6fvaev5airolll4id.onion");
         byte[] wrongToken=p.frame(relation,local,id(999),1);
         ExecutorService threads=Executors.newFixedThreadPool(2);
         ReceiveRaceTest.Gate stalledJoin=new ReceiveRaceTest.Gate(rc,relation,"--decrypt");

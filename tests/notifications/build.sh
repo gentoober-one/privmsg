@@ -6,16 +6,17 @@ ROOT=$(pwd)
 CACHE=${PRIVMSG_ANDROID_CACHE:-/tmp/privmsg-android-build}
 SDK="$CACHE/sdk/android-35/android.jar"
 TOOLS="$CACHE/sdk/android-15"
+ZXING_JAR=$(sh tools/zxing-jar.sh)
 [ -f "$SDK" ] && [ -f "$CACHE/ecj.jar" ] && [ -f "$CACHE/r8.jar" ] || { echo 'Execute ./build.sh antes desta sonda.' >&2; exit 1; }
 WORK=$(mktemp -d /tmp/privmsg-notification-probe-XXXXXXXX)
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 mkdir -p "$WORK/classes" "$WORK/dex" "$ROOT/dist" "$ROOT/build"
-java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/classes" \
+java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$ZXING_JAR" -d "$WORK/classes" \
   app/src/main/java/one/gentoober/privmsg/ConnectionService.java app/src/main/java/one/gentoober/privmsg/MessageNotifications.java \
-  app/src/main/java/one/gentoober/privmsg/MainActivity.java app/src/main/java/one/gentoober/privmsg/InviteInput.java \
+  app/src/main/java/one/gentoober/privmsg/MainActivity.java app/src/main/java/one/gentoober/privmsg/InviteInput.java app/src/main/java/one/gentoober/privmsg/InviteQr.java \
   tests/notifications/src/one/gentoober/privmsg/*.java
 (cd "$WORK/classes" && zip -qr "$WORK/classes.jar" .)
-java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/classes.jar"
+java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/classes.jar" "$ZXING_JAR"
 "$TOOLS/aapt" package -f -M tests/notifications/AndroidManifest.xml -I "$SDK" -F "$WORK/unsigned.apk"
 (cd "$WORK/dex" && zip -q -u "$WORK/unsigned.apk" classes.dex)
 "$TOOLS/zipalign" -f -p 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"

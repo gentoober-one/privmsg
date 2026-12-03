@@ -17,7 +17,7 @@ public final class ArtiAuthTest {
         String[] pair=ArtiBackend.generateClientAuth(context), next=ArtiBackend.generateClientAuth(context);
         check(pair.length==2 && pair[0].matches("[A-Z2-7]{51}[AQ]") && pair[1].matches("[A-Z2-7]{51}[AQ]"),"par inválido");
         check(!pair[0].equals(next[0]),"não aleatório");
-        String id="a".repeat(64), id2="b".repeat(64), onion="a".repeat(55)+"d.onion";
+        String id="a".repeat(64), id2="b".repeat(64), onion="d573yaiy5tu4qm777cyzcui7gf5jaa5jspe5lk3dbd5pv5lyxcvgy4yd.onion";
         ArtiBackend backend=new ArtiBackend(context,id,data->data,pair[1],null,null);
         try {new ArtiBackend(context,id,data->data,"A".repeat(51)+"B",null,null);throw new AssertionError("base32 não canônico aceito");} catch(IllegalArgumentException expected){}
         set("clientAuthDir",null,dir);
@@ -37,7 +37,7 @@ public final class ArtiAuthTest {
             set("onion",backend,onion);Files.delete(stored);
             try{backend.send(onion,new byte[]{1});throw new AssertionError("envio sem credencial aceito");}catch(java.io.IOException expected){}
             backend.setPeerAuth(onion,pair[0]);check(Files.exists(stored),"recriação de credencial");
-            String otherOnion="b".repeat(55)+"d.onion";relations.put(id2,other);
+            String otherOnion="rmrm3cusegdu37ziuuxqpljkmigrvirrr6u3g4c6fvaev5airolll4id.onion";relations.put(id2,other);
             Files.setPosixFilePermissions(dir.toPath(),PosixFilePermissions.fromString("r-x------"));
             try{other.setPeerAuth(otherOnion,next[0]);throw new AssertionError("erro de escrita ignorado");}catch(java.io.IOException expected){}
             finally{Files.setPosixFilePermissions(dir.toPath(),PosixFilePermissions.fromString("rwx------"));}

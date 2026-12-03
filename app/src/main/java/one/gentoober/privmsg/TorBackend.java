@@ -183,7 +183,7 @@ public final class TorBackend implements AutoCloseable {
     }
 
     private static boolean validOnion(String host) {
-        return host != null && host.matches("[a-z2-7]{55}d\\.onion");
+        return OnionAddress.valid(host);
     }
 
     /** SOCKS5 ATYP=3; the onion name is sent to Tor without local DNS. */

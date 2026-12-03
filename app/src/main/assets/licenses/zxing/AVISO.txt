@@ -1,0 +1,6 @@
+ZXing Core 3.5.3
+Copyright 2007 ZXing authors
+Licença Apache 2.0; veja LICENSE nesta pasta.
+Código-fonte: https://github.com/zxing/zxing/tree/zxing-3.5.3/core
+SHA-256 do JAR obtido do Maven Central:
+8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82

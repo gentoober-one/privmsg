@@ -148,7 +148,7 @@ public class BackendTest {
         byte[] evilKey=evil.exportPublic(evilFpr);
         JSONObject replacement=new JSONObject().put("v",1).put("conversation",rel2).put("id","e".repeat(64))
                 .put("sender",evilFpr).put("recipient",firstFpr).put("type","join").put("token","a".repeat(64))
-                .put("onion","a".repeat(55)+"d.onion");
+                .put("onion","d573yaiy5tu4qm777cyzcui7gf5jaa5jspe5lk3dbd5pv5lyxcvgy4yd.onion");
         JSONObject wrongContext=new JSONObject(replacement.toString()).put("conversation","d".repeat(64));
         byte[] wrongContextCipher=evil.seal(wrongContext,evilFpr,firstFpr);
         JSONObject packet=new JSONObject().put("kind","join").put("public_key",java.util.Base64.getUrlEncoder().encodeToString(evilKey))

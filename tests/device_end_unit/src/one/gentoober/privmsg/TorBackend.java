@@ -25,7 +25,8 @@ public class TorBackend {
     public TorBackend(Context c,String relation,Handler h) {context=c;this.relation=relation;receiver=h;}
     public void start() {
         int n=COUNTER.getAndIncrement();
-        onion = IDENTITIES.computeIfAbsent(context.getFilesDir().toString() + relation, x -> "a".repeat(54) + "abcdefghijklmnopqrstuvwxyz234567".charAt(n) + "d.onion");
+        String candidate = SyntheticOnions.create(n);
+        onion = IDENTITIES.computeIfAbsent(context.getFilesDir().toString() + relation, x -> candidate);
         NETWORK.put(onion,this);
     }
     public String getOnion() throws java.io.IOException { if (onion == null) throw new java.io.IOException("offline"); return onion; }

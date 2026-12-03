@@ -12,5 +12,5 @@ printf '%s  %s\n' 3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414
 java -jar /tmp/privmsg-android-build/ecj.jar -17 -encoding UTF-8 -classpath "$TEST_DIR/json.jar" -d "$TEST_DIR/classes" \
  tests/arti_backend_host/src/android/content/pm/ApplicationInfo.java tests/arti_backend_host/src/android/content/Context.java \
  tests/arti_backend_host/src/android/system/*.java tests/arti_backend_host/src/one/gentoober/privmsg/DirectorySync.java \
- app/src/main/java/one/gentoober/privmsg/ArtiBackend.java tests/arti_config/src/one/gentoober/privmsg/ArtiConfigTest.java
+ app/src/main/java/one/gentoober/privmsg/OnionAddress.java app/src/main/java/one/gentoober/privmsg/ArtiBackend.java tests/arti_config/src/one/gentoober/privmsg/ArtiConfigTest.java
 java -cp "$TEST_DIR/classes:$TEST_DIR/json.jar" one.gentoober.privmsg.ArtiConfigTest "$TEST_DIR" "$ARTI_BIN"

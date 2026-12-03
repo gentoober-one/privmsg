@@ -2,6 +2,8 @@
 
 Esta sonda compila a `MainActivity` real com um backend substituto em um pacote independente, `one.gentoober.inviteuitest`. Ela não acessa o aplicativo principal, Tor ou chaves reais. Testa o convite sintético incompleto, uma falha assíncrona simulada, a preservação dos dois campos e uma nova tentativa bem-sucedida. Também verifica a opção de convite com acesso restrito e o encaminhamento de convites v1 e v2. A validação criptográfica é coberta pelos testes de backend, não pela sonda de interface.
 
+Ela também verifica que o QR é exibido dentro do aplicativo, decodifica o bitmap gerado para convites sintéticos v1 e v2, recusa convites que excedem a capacidade e verifica o metadado sensível da cópia no Android 13 ou superior. A sonda constrói o objeto de cópia sem alterar a área de transferência do usuário. O teste `./tests/invite_qr/run.sh` complementa a sonda com convites assinados pelo GnuPG real em chaveiros descartáveis e transporte Tor simulado.
+
 Com o dispositivo desbloqueado e a tela livre:
 
 ```sh

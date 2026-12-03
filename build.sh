@@ -23,6 +23,7 @@ unzip -oq "$CACHE/platform.zip" -d "$CACHE/sdk"
 unzip -oq "$CACHE/build-tools.zip" -d "$CACHE/sdk"
 SDK="$CACHE/sdk/android-35/android.jar"
 TOOLS="$CACHE/sdk/android-15"
+ZXING_JAR=$(sh "$ROOT/tools/zxing-jar.sh")
 WORK=$(mktemp -d "$ROOT/build/work.XXXXXXXX")
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/lib/arm64-v8a"
@@ -71,10 +72,10 @@ for source in "$ROOT"/app/src/main/java/one/gentoober/privmsg/*.java; do
   # is not compiled or shipped in the Arti application.
   [ "$(basename "$source")" = TorBackend.java ] || set -- "$@" "$source"
 done
-java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/classes" "$@"
+java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$ZXING_JAR" -d "$WORK/classes" "$@"
 # D8 accepts compiled class directories via zip archive.
 (cd "$WORK/classes" && zip -qr "$WORK/app-classes.jar" .)
-java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/app-classes.jar"
+java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/app-classes.jar" "$ZXING_JAR"
 mkdir -p "$WORK/assets/licenses/arti"
 cp -R "$ROOT/app/src/main/assets/." "$WORK/assets/"
 cp "$ARTI_NOTICES"/dependencias.tsv "$ARTI_NOTICES"/pendencias.tsv "$ARTI_NOTICES"/avisos-fontes.tar.gz "$ARTI_NOTICES"/*.sha256 "$WORK/assets/licenses/arti/"

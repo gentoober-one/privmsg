@@ -363,7 +363,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         JSONObject body=object(verified);
         if (!(body.opt("v") instanceof Integer) || body.optInt("v")!=version || !id.equals(body.optString("conversation")) || !peer.equals(body.optString("fingerprint")) ||
             body.optLong("expires")<=now() || body.optLong("expires")>now()+INVITE_AGE+300 ||
-            !body.optString("token").matches("[a-f0-9]{64}") || !body.optString("onion").matches("[a-z2-7]{56}\\.onion") || (version==2 && !validAuthKey(body.optString("auth_private")))) throw new Exception("convite inválido");
+            !body.optString("token").matches("[a-f0-9]{64}") || !OnionAddress.valid(body.optString("onion")) || (version==2 && !validAuthKey(body.optString("auth_private")))) throw new Exception("convite inválido");
         String generatedPass=newKeyPassphrase();g.setPassphrase(generatedPass.getBytes(StandardCharsets.US_ASCII));
         String local=g.generate(); c=fresh(label).put("local_fpr",local).put("gpg_passphrase",generatedPass).put("gpg_migration_pending",true)
             .put("peer_fpr",peer).put("peer_onion",body.getString("onion"))
@@ -911,7 +911,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                 : g.openUnpinnedJoin(packet.payload,packet.publicKey,peer,local,id,context.getFilesDir(),version);
             String onion=msg.optString("onion");
             String peerAuth=version==2 ? msg.optString("auth_private","") : "";
-            if((version==2 && !validAuthKey(peerAuth)) || (!used && (!token.equals(msg.optString("token")) || !onion.matches("[a-z2-7]{56}\\.onion")))) throw new Exception("convite inválido");
+            if((version==2 && !validAuthKey(peerAuth)) || (!used && (!token.equals(msg.optString("token")) || !OnionAddress.valid(onion)))) throw new Exception("convite inválido");
             synchronized(this) {
                 JSONObject c=contact(id);
                 if(c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optLong("invite_expires")<=now()
