@@ -1,7 +1,9 @@
-# Migração Android isolada
+# Teste de migração do armazenamento
 
-`tests/device/migration/run.sh` compila dois APKs de diagnóstico, sem instalá-los. A primeira sonda usa o `SecureStore.java` da revisão `300e1ea` (v0.4); a segunda usa o backend e armazenamento atuais. Ambos usam o pacote isolado `one.gentoober.privmsg.migrationprobe`, com backup e rede desativados, e dados inteiramente sintéticos.
+`tests/device/migration/run.sh` compila duas sondas de diagnóstico; com um serial, instala e depois remove apenas o pacote sintético `one.gentoober.privmsg.migrationprobe`. O roteiro confirma sua ausência global antes da instalação. Não acessa nem altera o aplicativo principal.
 
-Para executar, informe o serial: `tests/device/migration/run.sh SERIAL`. Configure `ADB` se necessário. O roteiro recusa executar quando esse pacote de diagnóstico já existe, instala a versão antiga, grava o estado e atualiza o mesmo pacote sem limpar seus dados. Então verifica que o Android Keystore abre o estado antigo, que seu hash não mudou durante a leitura, e que perfil, relação, fingerprints, IDs, conteúdo e fila continuam disponíveis através do backend novo. Também cria e lê um fragmento sintético criptografado e sincroniza os diretórios reais de estado e spool.
+A sonda antiga grava estado e fila com o `SecureStore` da revisão `300e1ea` e dois fragmentos no formato PMA1 usando a chave v1. A sonda atual danifica temporariamente um fragmento e verifica que a tentativa de migração falha sem apagar a chave anterior; restaura o fragmento e testa a retomada com PMA1 e PMA2 misturados. Em seguida confirma conteúdo, identificadores, fila, cabeçalhos v2, remoção do alias v1 e reabertura após criar nova instância. A corrupção e todos os dados são sintéticos.
 
-O teste não acessa nem modifica o pacote principal. Não prova que todos os possíveis estados antigos migram, não testa rede Tor e não valida a entrega da mensagem sintética da fila. O pacote de diagnóstico é mantido ao final para inspeção; remova-o somente se desejado antes de repetir o teste. As saídas são identificadores de execução e PASS/FAIL, sem conteúdo do estado.
+Execute `tests/device/migration/run.sh SERIAL`, configurando `ADB` se necessário. O teste não simula desligamento físico em todas as instruções de I/O, nem prova funcionamento de StrongBox ou comportamento com aparelho bloqueado na API 35; o S20 usado aqui é API 33.
+
+A migração para PMS2/PMA2 é irreversível para um APK antigo após a remoção da chave v1. Voltar apenas o código ou o APK não restaura os dados Android nem o Keystore; o backup do projeto não contém esses dados.

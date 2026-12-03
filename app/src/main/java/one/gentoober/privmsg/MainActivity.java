@@ -55,6 +55,11 @@ public final class MainActivity extends Activity {
     private EditText composer;
     private String conversation, pendingRelation, pendingAttachment, replyingTo;
     private JSONObject currentConversation;
+    // Only the last rendered snapshot is retained. State and controls are
+    // still refreshed on every poll, even when message views are unchanged.
+    private byte[] renderedMessagesDigest;
+    private String renderedAlias;
+    private java.util.List<byte[]> renderedItemDigests;
     private boolean destroyed, inFlightPoll, enableAfterPermission, scrollToLatest;
     private ProgressDialog progress;
 
@@ -233,6 +238,9 @@ public final class MainActivity extends Activity {
     private void openConversation(String id) {
         conversation = id;
         currentConversation = null;
+        renderedMessagesDigest = null;
+        renderedAlias = null;
+        renderedItemDigests = null;
         replyingTo = null;
         scrollToLatest = true;
         frame("Conversa", "Aguardando conexão");
@@ -473,56 +481,83 @@ public final class MainActivity extends Activity {
         // sending a message explicitly request a scroll after layout.
         final boolean shouldScroll = scrollToLatest;
         scrollToLatest = false;
-        messages.removeAllViews();
         JSONArray list = value.optJSONArray("messages");
-        if (list != null) for (int i = 0; i < list.length(); i++) {
-            JSONObject item = list.optJSONObject(i); if (item == null) continue;
-            boolean sent = "out".equals(item.optString("direction"));
-            LinearLayout row = new LinearLayout(this);
-            row.setGravity(sent ? Gravity.END : Gravity.START);
-            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
-            rowParams.setMargins(0, dp(5), 0, dp(5));
-            messages.addView(row, rowParams);
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(12), dp(9), dp(12), dp(9));
-            card.setBackground(bubble(sent));
-            enableSwipeReply(card, item);
-            LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-2, -2);
-            if (sent) cardParams.setMargins(dp(28), 0, 0, 0); else cardParams.setMargins(0, 0, dp(28), 0);
-            row.addView(card, cardParams);
-            card.addView(text(sent ? "Você" : value.optString("alias", "Contato"), 12, MUTED, true));
-            String replyId = item.optString("reply_to", "");
-            if (!replyId.isEmpty()) {
-                TextView quoted = text("↳ " + replySummary(list, replyId, value.optString("alias", "Contato")), 13, MUTED, false);
-                quoted.setPadding(0, dp(4), 0, dp(4)); card.addView(quoted);
+        String alias = value.optString("alias", "Contato");
+        byte[] digest = null;
+        try {
+            String serialized = list == null ? "[]" : list.toString();
+            if (serialized != null) digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(serialized.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.security.NoSuchAlgorithmException unavailable) {
+            // Rebuild rather than risk keeping stale content on an unusual device.
+        }
+        boolean changed = digest == null || renderedMessagesDigest == null
+                || !java.util.Objects.equals(alias, renderedAlias)
+                || !java.security.MessageDigest.isEqual(digest, renderedMessagesDigest);
+        if (changed) {
+            // Appending preserves the existing rows and scroll position. Any
+            // changed/removed row, alias, or newly resolved quote requires a
+            // full rebuild, because those can alter earlier message views.
+            java.util.List<byte[]> nextItems = itemDigests(list);
+            int start = appendFrom(list, alias, nextItems);
+            // If rendering fails midway, the next refresh must rebuild rather
+            // than assume the partially changed view tree is complete.
+            renderedMessagesDigest = null;
+            renderedItemDigests = null;
+            if (start == 0) messages.removeAllViews();
+            if (list != null) for (int i = start; i < list.length(); i++) {
+                JSONObject item = list.optJSONObject(i); if (item == null) continue;
+                boolean sent = "out".equals(item.optString("direction"));
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(sent ? Gravity.END : Gravity.START);
+                LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+                rowParams.setMargins(0, dp(5), 0, dp(5));
+                messages.addView(row, rowParams);
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(12), dp(9), dp(12), dp(9));
+                card.setBackground(bubble(sent));
+                enableSwipeReply(card, item);
+                LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-2, -2);
+                if (sent) cardParams.setMargins(dp(28), 0, 0, 0); else cardParams.setMargins(0, 0, dp(28), 0);
+                row.addView(card, cardParams);
+                card.addView(text(sent ? "Você" : value.optString("alias", "Contato"), 12, MUTED, true));
+                String replyId = item.optString("reply_to", "");
+                if (!replyId.isEmpty()) {
+                    TextView quoted = text("↳ " + replySummary(list, replyId, value.optString("alias", "Contato")), 13, MUTED, false);
+                    quoted.setPadding(0, dp(4), 0, dp(4)); card.addView(quoted);
+                }
+                boolean attachment = "attachment".equals(item.optString("type"));
+                String content = attachment ? "Arquivo: " + safeName(item.optString("name", "arquivo")) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
+                TextView line = text(content, 16, FG, false);
+                line.setPadding(0, dp(4), 0, 0); card.addView(line);
+                if (item.optString("id", "").matches("[a-f0-9]{64}")) {
+                    TextView reply = text("Responder", 13, MUTED, true);
+                    reply.setPadding(0, dp(8), dp(8), dp(8));
+                    reply.setOnClickListener(v -> selectReply(item)); card.addView(reply);
+                }
+                if (attachment && !item.optString("id").isEmpty()) {
+                    final String attachmentId = item.optString("id");
+                    final String attachmentName = safeName(item.optString("name", "arquivo"));
+                    final String attachmentMime = safeMime(item.optString("mime", "application/octet-stream"));
+                    Button save = new Button(this); save.setAllCaps(false); save.setText("Salvar arquivo");
+                    save.setOnClickListener(v -> saveAttachment(attachmentId, attachmentName, attachmentMime));
+                    card.addView(save);
+                    String deliveryState = item.optString("delivery", "waiting");
+                    boolean pending = sent && deliveryState.equals("queued");
+                    Button remove = new Button(this); remove.setAllCaps(false); remove.setText(pending ? "Cancelar envio" : "Excluir arquivo");
+                    remove.setOnClickListener(v -> deleteAttachment(attachmentId, pending));
+                    card.addView(remove);
+                }
+                if (sent) {
+                    TextView delivery = text(displayState(item.optString("delivery", "waiting")), 12, MUTED, false);
+                    delivery.setPadding(0, dp(4), 0, 0); delivery.setGravity(Gravity.END); card.addView(delivery);
+                }
             }
-            boolean attachment = "attachment".equals(item.optString("type"));
-            String content = attachment ? "Arquivo: " + safeName(item.optString("name", "arquivo")) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
-            TextView line = text(content, 16, FG, false);
-            line.setPadding(0, dp(4), 0, 0); card.addView(line);
-            if (item.optString("id", "").matches("[a-f0-9]{64}")) {
-                TextView reply = text("Responder", 13, MUTED, true);
-                reply.setPadding(0, dp(8), dp(8), dp(8));
-                reply.setOnClickListener(v -> selectReply(item)); card.addView(reply);
-            }
-            if (attachment && !item.optString("id").isEmpty()) {
-                final String attachmentId = item.optString("id");
-                final String attachmentName = safeName(item.optString("name", "arquivo"));
-                final String attachmentMime = safeMime(item.optString("mime", "application/octet-stream"));
-                Button save = new Button(this); save.setAllCaps(false); save.setText("Salvar arquivo");
-                save.setOnClickListener(v -> saveAttachment(attachmentId, attachmentName, attachmentMime));
-                card.addView(save);
-                String deliveryState = item.optString("delivery", "waiting");
-                boolean pending = sent && deliveryState.equals("queued");
-                Button remove = new Button(this); remove.setAllCaps(false); remove.setText(pending ? "Cancelar envio" : "Excluir arquivo");
-                remove.setOnClickListener(v -> deleteAttachment(attachmentId, pending));
-                card.addView(remove);
-            }
-            if (sent) {
-                TextView delivery = text(displayState(item.optString("delivery", "waiting")), 12, MUTED, false);
-                delivery.setPadding(0, dp(4), 0, 0); delivery.setGravity(Gravity.END); card.addView(delivery);
-            }
+            // Save only after the view tree was built completely.
+            renderedMessagesDigest = digest;
+            renderedAlias = alias;
+            renderedItemDigests = nextItems;
         }
         if (shouldScroll) {
             final String id = conversation;
@@ -531,6 +566,39 @@ public final class MainActivity extends Activity {
                     scroll.scrollTo(0, Math.max(0, composer.getBottom() + dp(64) - scroll.getHeight()));
             });
         }
+    }
+    private java.util.List<byte[]> itemDigests(JSONArray list) {
+        try {
+            java.security.MessageDigest hash = java.security.MessageDigest.getInstance("SHA-256");
+            java.util.List<byte[]> result = new java.util.ArrayList<>();
+            if (list != null) for (int i=0; i<list.length(); i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) { result.add(new byte[0]); continue; }
+                String serialized = item.toString();
+                if (serialized == null) return null;
+                result.add(hash.digest(serialized.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            }
+            return result;
+        } catch (java.security.NoSuchAlgorithmException unavailable) { return null; }
+    }
+    private int appendFrom(JSONArray list, String alias, java.util.List<byte[]> nextItems) {
+        if (list == null || renderedMessagesDigest == null || renderedItemDigests == null || nextItems == null
+                || !java.util.Objects.equals(alias, renderedAlias) || renderedItemDigests.size() >= nextItems.size()) return 0;
+        int oldCount = renderedItemDigests.size();
+        for (int i=0; i<oldCount; i++)
+            if (!java.security.MessageDigest.isEqual(renderedItemDigests.get(i), nextItems.get(i))) return 0;
+        java.util.Set<String> appendedIds = new java.util.HashSet<>();
+        for (int i=oldCount; i<list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item != null && !item.optString("id", "").isEmpty()) appendedIds.add(item.optString("id"));
+        }
+        // An appended target can turn an older "original unavailable" quote
+        // into a real summary; redraw those existing rows when that happens.
+        for (int i=0; i<oldCount; i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item != null && appendedIds.contains(item.optString("reply_to", ""))) return 0;
+        }
+        return oldCount;
     }
     private void verifyConversation() {
         final JSONObject c = currentConversation; final String id = conversation;

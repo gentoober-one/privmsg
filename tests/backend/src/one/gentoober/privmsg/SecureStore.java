@@ -5,6 +5,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Test only: simulates persistent atomic snapshots, no encryption. */
 public final class SecureStore {
     private static final ConcurrentHashMap<String,String> files = new ConcurrentHashMap<>();
+    static final ConcurrentHashMap<String,java.util.concurrent.atomic.AtomicInteger> saves = new ConcurrentHashMap<>();
     private final String path;
     void sync() throws Exception { DirectorySync.sync(new java.io.File(path)); }
     private static final ConcurrentHashMap<String,javax.crypto.SecretKey> keys = new ConcurrentHashMap<>();
@@ -14,15 +15,25 @@ public final class SecureStore {
         return new AttachmentStore(new java.io.File(c.getFilesDir(),"attachments"),key);
     }
     static volatile String failPath;
+    static volatile String lockedPath;
+    static volatile boolean persistBeforeLockedFailure;
     static final java.util.concurrent.CountDownLatch failure = new java.util.concurrent.CountDownLatch(1);
     public SecureStore(Context c) { path = c.getFilesDir().toString(); }
-    public JSONObject load() throws Exception { return new JSONObject(files.getOrDefault(path, "{}")); }
+    public JSONObject load() throws Exception {
+        if (path.equals(lockedPath)) throw new java.io.IOException("synthetic locked store");
+        return new JSONObject(files.getOrDefault(path, "{}"));
+    }
     public void save(JSONObject state) throws Exception {
+        if (path.equals(lockedPath)) {
+            if (persistBeforeLockedFailure) files.put(path,state.toString());
+            throw new java.io.IOException("synthetic locked store");
+        }
         if (path.equals(failPath)) {
             failPath=null; TorBackend.networkSuspended=true; failure.countDown();
             throw new java.io.IOException("synthetic persistence failure");
         }
         files.put(path, state.toString());
         sync();
+        saves.computeIfAbsent(path, ignored -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
     }
 }

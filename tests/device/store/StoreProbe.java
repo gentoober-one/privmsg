@@ -68,7 +68,7 @@ public final class StoreProbe extends Activity {
                     if(!incompleteRejected || !incomplete.renameTo(file)) throw new Exception();
                     step="key-loss";
                     java.security.KeyStore keys=java.security.KeyStore.getInstance("AndroidKeyStore");
-                    keys.load(null); keys.deleteEntry("privmsg-state-v1");
+                    keys.load(null); keys.deleteEntry("privmsg-state-v2");
                     boolean keyLossRejected=false;
                     try { new SecureStore(getApplicationContext()); } catch (IllegalStateException expected) { keyLossRejected=true; }
                     if(!keyLossRejected) throw new Exception();

@@ -31,6 +31,12 @@ public final class MigrationProbe extends Activity {
                 JSONObject state=new JSONObject().put("profile",true).put("contacts",new JSONObject().put(ID,c));
                 step="write"; SecureStore store=new SecureStore(getApplicationContext()); store.save(state);
                 if(!"Contato sintético".equals(store.load().getJSONObject("contacts").getJSONObject(ID).getString("alias"))) throw new Exception();
+                java.security.KeyStore keys=java.security.KeyStore.getInstance("AndroidKeyStore"); keys.load(null);
+                javax.crypto.SecretKey key=(javax.crypto.SecretKey)keys.getKey("privmsg-state-v1",null);
+                AttachmentStore chunks=new AttachmentStore(new File(getFilesDir(),"attachments"),key);
+                chunks.put(ID,repeat('d',64),0,"fragmento legado zero".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                chunks.put(ID,repeat('e',64),1,"fragmento legado um".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                chunks.sync();
                 byte[] hash=MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file.toPath()));
                 StringBuilder hex=new StringBuilder(); for(byte b:hash) hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
                 if(!getSharedPreferences("probe",0).edit().putString("hash",hex.toString()).putString("run",run).commit()) throw new Exception();

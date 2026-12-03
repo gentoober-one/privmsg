@@ -18,6 +18,9 @@ public final class AndroidBackend implements PrivmsgBackend {
     private final AttachmentStore attachments;
     private final SecureRandom random = new SecureRandom();
     private JSONObject state;
+    // Set when a write failed and a durable snapshot has not yet been loaded.
+    // The mutated in-memory tree must never authorize an ACK in that state.
+    private boolean stateUncertain;
     private boolean transportRegistered;
     private static final int MAX_CONTACTS = 16, MAX_HISTORY = 500, MAX_PENDING = 100;
     private final java.util.Map<String, ArtiBackend> connections = new java.util.HashMap<>();
@@ -45,27 +48,37 @@ public final class AndroidBackend implements PrivmsgBackend {
     private static byte[] bytes(JSONObject j) { return j.toString().getBytes(StandardCharsets.UTF_8); }
     private static JSONObject object(byte[] b) throws Exception { if (b.length > 1024*1024) throw new Exception("dados inválidos"); return new JSONObject(new String(b, StandardCharsets.UTF_8)); }
     private static JSONObject okay() throws Exception { return new JSONObject().put("ok",true); }
-    private JSONObject contacts() throws Exception { return state.getJSONObject("contacts"); }
+    private JSONObject contacts() throws Exception { ensureDurableState(); return state.getJSONObject("contacts"); }
     private JSONObject contact(String id) throws Exception {
         if (id == null || !id.matches("[a-f0-9]{64}")) throw new Exception("relação inválida");
         if (initializing.contains(id)) throw new Exception("relação em preparação");
         return contacts().getJSONObject(id);
     }
+    // Call while holding this monitor (or during construction). If both a
+    // write and its rollback read fail, later work must first load durable state.
+    private void ensureDurableState() throws Exception {
+        if (!stateUncertain) return;
+        JSONObject restored=store.load();
+        if (!restored.has("contacts")) restored.put("contacts",new JSONObject());
+        state=restored; stateUncertain=false;
+        JSONObject all=state.optJSONObject("contacts");
+        if (all!=null) for (java.util.Iterator<String> it=all.keys();it.hasNext();) {
+            String id=it.next(); JSONObject c=all.optJSONObject(id);
+            if (c!=null && !initializing.contains(id) && hasPendingWork(c)) schedulePump(id);
+        }
+    }
     private void save() throws Exception {
         try { store.save(state); }
         catch (Exception e) {
-            // Rename may have succeeded before fsync failed. Reload the durable
-            // candidate and retry any retained queue without relying on UI polls.
-            state = store.load();
-            JSONObject all=state.optJSONObject("contacts");
-            if (all!=null) for (java.util.Iterator<String> it=all.keys();it.hasNext();) {
-                String id=it.next(); JSONObject c=all.optJSONObject(id);
-                if (c!=null && !initializing.contains(id) && hasPendingWork(c)) schedulePump(id);
-            }
+            // Rename may have succeeded before fsync failed. A locked key or
+            // other storage failure can also prevent rollback; in that case
+            // retain the guard until a later load succeeds.
+            stateUncertain=true;
+            try { ensureDurableState(); } catch (Exception unavailable) { e.addSuppressed(unavailable); }
             throw e;
         }
     }
-    private void syncPersistence() throws Exception { attachments.sync(); store.sync(); }
+    private void syncPersistence() throws Exception { ensureDurableState(); attachments.sync(); store.sync(); }
     private final java.util.Map<String, OpenPgp> keyrings = new java.util.HashMap<>();
     private synchronized OpenPgp pgp(String id) throws Exception {
         OpenPgp keyring = keyrings.get(id);
@@ -165,6 +178,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         }
     }
     private JSONObject callLocked(String action, JSONObject args) throws Exception {
+        ensureDurableState();
         ensureTransportRegistered();
         switch (action) {
             case "status": return status();
@@ -377,6 +391,10 @@ public final class AndroidBackend implements PrivmsgBackend {
         contact(id).put("blocked",true); save(); cancelPump(id);
         closeAllConnections();
         try {
+            // closeAllConnections waits outside the monitor. A callback could
+            // have left persistence uncertain while we waited; never delete a
+            // keyring using stale state and then lose the relation tombstone.
+            if (!contact(id).optBoolean("blocked")) throw new Exception("contato indisponível");
             keyrings.remove(id);
             authGates.remove(id);
             GpgEngine.deleteRelation(context,id);
@@ -410,6 +428,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         if (slot != null && slot.timer != null) slot.timer.cancel(false);
     }
     private synchronized void schedulePump(String id) {
+        if (stateUncertain) return;
         JSONObject all=state.optJSONObject("contacts");
         JSONObject c=all == null ? null : all.optJSONObject(id);
         if (c == null || c.optBoolean("blocked") || c.optBoolean("key_changed")) return;
@@ -441,6 +460,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         synchronized (this) {
             if (delivery.get(id)!=slot) return;
             slot.running=false;
+            if (stateUncertain) { queuePump(id,slot,RETRY_MIN_MS); return; }
             JSONObject all=state.optJSONObject("contacts");
             JSONObject c=all==null ? null : all.optJSONObject(id);
             if (c==null || c.optBoolean("blocked") || c.optBoolean("key_changed")) { cancelPump(id); return; }
@@ -464,12 +484,48 @@ public final class AndroidBackend implements PrivmsgBackend {
         }
         return false;
     }
+    // Acknowledged text messages can be committed in small batches: if the
+    // process stops first, the recipient's durable deduplication makes a
+    // resend safe. No recipient acknowledgement or attachment data is batched.
+    private static final int DELIVERY_BATCH_SIZE = 4;
+    private static final class DeliveryUpdate {
+        final String id, cipher, delivery;
+        DeliveryUpdate(String id, String cipher, String delivery) {
+            this.id=id; this.cipher=cipher; this.delivery=delivery;
+        }
+    }
+    private synchronized void flushDeliveries(String id,JSONObject snapshot,java.util.List<DeliveryUpdate> updates) throws Exception {
+        if(updates.isEmpty()) return;
+        ensureDurableState();
+        JSONObject all=state.optJSONObject("contacts"), current=all==null ? null : all.optJSONObject(id);
+        if(current==null || initializing.contains(id) || current.optBoolean("blocked") || current.optBoolean("key_changed")
+                || !current.optBoolean("local_verified") || !current.optBoolean("peer_verified")
+                || !snapshot.optString("local_fpr").equals(current.optString("local_fpr"))
+                || !snapshot.optString("peer_fpr").equals(current.optString("peer_fpr"))
+                || !snapshot.optString("peer_onion").equals(current.optString("peer_onion"))) {
+            updates.clear(); return;
+        }
+        JSONArray messages=current.getJSONArray("messages"); boolean changed=false;
+        for(DeliveryUpdate update:updates) for(int n=0;n<messages.length();n++) {
+            JSONObject item=messages.getJSONObject(n);
+            if(update.id.equals(item.optString("id")) && "out".equals(item.optString("direction"))
+                    && update.cipher.equals(item.optString("cipher"))) {
+                item.remove("cipher"); item.put("delivery",update.delivery); changed=true; break;
+            }
+        }
+        if(changed) save();
+        updates.clear();
+    }
     private void pump(String id) throws Exception {
         JSONObject c; ArtiBackend network;
         synchronized (lifecycle) { synchronized (this) {
             c=contact(id);
             if(c.optBoolean("blocked") || c.optBoolean("key_changed")) return;
             network=activate(id);
+            // activate waits outside this monitor while Tor starts. Another
+            // callback can reload or change state in that interval.
+            c=contact(id);
+            if(c.optBoolean("blocked") || c.optBoolean("key_changed")) return;
             syncPersistence();
             c=new JSONObject(c.toString());
         } }
@@ -501,7 +557,8 @@ public final class AndroidBackend implements PrivmsgBackend {
         }
         if(!c.optBoolean("local_verified") || !c.optBoolean("peer_verified")) return;
         JSONArray list=c.getJSONArray("messages");
-        for(int i=0;i<list.length();i++) {
+        java.util.List<DeliveryUpdate> delivered=new java.util.ArrayList<>();
+        try { for(int i=0;i<list.length();i++) {
             JSONObject m=list.getJSONObject(i);
             if(!"out".equals(m.optString("direction"))) continue;
             if("attachment".equals(m.optString("type")) && "queued".equals(m.optString("delivery"))) {
@@ -518,17 +575,21 @@ public final class AndroidBackend implements PrivmsgBackend {
             }
             if(!m.has("cipher")) continue;
             if(m.optLong("expires")<=now()) {
-                synchronized (this) { JSONObject current=contact(id); JSONArray messages=current.getJSONArray("messages");
-                    for(int n=0;n<messages.length();n++) {JSONObject item=messages.getJSONObject(n); if(m.getString("id").equals(item.optString("id"))) {item.remove("cipher");item.put("delivery","expired");save();break;}}
-                } continue;
+                delivered.add(new DeliveryUpdate(m.getString("id"),m.getString("cipher"),"expired"));
+                if(delivered.size()>=DELIVERY_BATCH_SIZE) flushDeliveries(id,c,delivered);
+                continue;
             }
             JSONObject packet=new JSONObject().put("kind","message").put("payload",m.getString("cipher"));
             JSONObject response=object(network.send(c.getString("peer_onion"),bytes(packet)));
             JSONObject ack=g.open(un64(response.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,Collections.singleton("ack"));
             if(!m.getString("id").equals(ack.optString("reference"))) throw new Exception("recibo inválido");
-            synchronized(this) { JSONObject current=contact(id); if(current.optBoolean("blocked")) return; JSONArray messages=current.getJSONArray("messages");
-                for(int n=0;n<messages.length();n++) {JSONObject item=messages.getJSONObject(n); if(m.getString("id").equals(item.optString("id"))) {item.remove("cipher");item.put("delivery","delivered");save();break;}}
-            }
+            delivered.add(new DeliveryUpdate(m.getString("id"),m.getString("cipher"),"delivered"));
+            if(delivered.size()>=DELIVERY_BATCH_SIZE) flushDeliveries(id,c,delivered);
+        } } finally {
+            // Also persist verified ACKs when a later transmission fails. A
+            // failed commit reloads the durable state in save(); the queue is
+            // then retried without fabricating delivery.
+            flushDeliveries(id,c,delivered);
         }
     }
     // Reject invalid and oversized input before looking up or invoking GnuPG.

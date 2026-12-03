@@ -10,9 +10,15 @@ ADB=${ADB:-"$ROOT/tools/adb-windows"}
 [ -f "$SDK" ] && [ -f "$CACHE/ecj.jar" ] && [ -f "$CACHE/r8.jar" ] && [ -f "$CACHE/tor.aar" ] && [ -f "$CACHE/localbroadcast.aar" ] || { echo 'Execute ./build.sh antes deste teste.' >&2; exit 1; }
 [ -f "$ROOT/build/debug.keystore" ] || { echo 'Chave de teste não encontrada.' >&2; exit 1; }
 WORK=$(mktemp -d /tmp/privmsg-migration-XXXXXXXX)
-trap 'rm -rf "$WORK"' EXIT HUP INT TERM
+INSTALLED=0
+cleanup() {
+  if [ "$INSTALLED" -eq 1 ]; then "$ADB" -s "$SERIAL" uninstall one.gentoober.privmsg.migrationprobe >/dev/null 2>&1 || true; fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT HUP INT TERM
 mkdir -p "$WORK/legacy-src/one/gentoober/privmsg" "$ROOT/dist"
 git show 300e1ea:app/src/main/java/one/gentoober/privmsg/SecureStore.java > "$WORK/legacy-src/one/gentoober/privmsg/SecureStore.java"
+cp tests/device/migration/legacy/AttachmentStore.java.txt "$WORK/legacy-src/one/gentoober/privmsg/AttachmentStore.java"
 unzip -p "$CACHE/tor.aar" classes.jar > "$WORK/tor.jar"
 unzip -p "$CACHE/localbroadcast.aar" classes.jar > "$WORK/localbroadcast.jar"
 build_one() {
@@ -20,7 +26,7 @@ build_one() {
   mkdir -p "$WORK/$mode/classes" "$WORK/$mode/dex"
   if [ "$mode" = legacy ]; then
     java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/$mode/classes" \
-      "$WORK/legacy-src/one/gentoober/privmsg/SecureStore.java" tests/device/migration/legacy/MigrationProbe.java
+      "$WORK/legacy-src/one/gentoober/privmsg/SecureStore.java" "$WORK/legacy-src/one/gentoober/privmsg/AttachmentStore.java" app/src/main/java/one/gentoober/privmsg/DirectorySync.java tests/device/migration/legacy/MigrationProbe.java
     classpath="$SDK"
   else
     java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$WORK/tor.jar:$WORK/localbroadcast.jar" -d "$WORK/$mode/classes" \
@@ -51,12 +57,16 @@ printf '%s\n' 'Sondas de migração compiladas; pacote separado e dados sintéti
 SERIAL=$1
 [ -x "$ADB" ] || { echo 'adb indisponível.' >&2; exit 1; }
 PACKAGE=one.gentoober.privmsg.migrationprobe
-if "$ADB" -s "$SERIAL" shell pm path "$PACKAGE" | tr -d '\r' | grep -q '^package:'; then
-  echo 'O pacote de teste já existe. Remova-o manualmente antes do teste, se apropriado.' >&2; exit 1
-fi
+details=$("$ADB" -s "$SERIAL" shell dumpsys package "$PACKAGE")
+case "$details" in *"Unable to find package"*) ;; *) echo 'Sonda preexistente ou ausência global não confirmada; preservada.' >&2; exit 1;; esac
+INSTALLED=1
 RUN_ID=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 for mode in legacy current; do
-  "$ADB" -s "$SERIAL" install --no-incremental -r "$ROOT/dist/migration-$mode-test-only.apk"
+  if [ "$mode" = legacy ]; then
+    "$ADB" -s "$SERIAL" install --no-incremental "$ROOT/dist/migration-$mode-test-only.apk"
+  else
+    "$ADB" -s "$SERIAL" install --no-incremental -r "$ROOT/dist/migration-$mode-test-only.apk"
+  fi
   "$ADB" -s "$SERIAL" shell am force-stop "$PACKAGE"
   "$ADB" -s "$SERIAL" shell am start -n "$PACKAGE/one.gentoober.privmsg.MigrationProbe" -e run_id "$RUN_ID" >/dev/null
   if [ "$mode" = legacy ]; then phase=LEGACY; else phase=UPDATED; fi
