@@ -35,6 +35,19 @@ public class OpenPgpTest {
         byte[] secret = ga.run(Arrays.asList("--pinentry-mode", "loopback", "--passphrase", "", "--export-secret-keys", af), new byte[0], 65536).stdout;
         check(secret.length > 0);
         reject(() -> inspection.inspectPublic(secret));
+        String candidateRelation = "d".repeat(64);
+        JSONObject rejection = new JSONObject().put("v", 1).put("conversation", candidateRelation)
+                .put("id", "e".repeat(64)).put("sender", af).put("recipient", cf)
+                .put("type", "join_rejected").put("reference", "f".repeat(64));
+        byte[] rejectionCipher = a.sealUnpinnedJoinReply(rejection, af, cf, ck, root.toFile());
+        check(ga.run(Arrays.asList("--list-keys", cf), new byte[0], 65536).exitCode != 0);
+        c.importPublic(ak);
+        check("f".repeat(64).equals(c.open(rejectionCipher, af, cf, candidateRelation,
+                Collections.singleton("join_rejected")).getString("reference")));
+        reject(() -> a.sealUnpinnedJoinReply(rejection, af, cf, bk, root.toFile()));
+        try (java.util.stream.Stream<Path> entries = Files.list(root)) {
+            check(entries.noneMatch(path -> path.getFileName().toString().startsWith("join-keybox-")));
+        }
         check(af.equals(b.importPublic(ak)));
         check(bf.equals(a.importPublic(bk)));
         check(bf.equals(c.importPublic(bk)));

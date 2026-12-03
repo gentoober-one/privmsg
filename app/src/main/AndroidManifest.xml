@@ -8,7 +8,13 @@
         <service android:name=".ConnectionService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Conexões de mensagens privadas ponto a ponto sobre Tor" />
         </service>
+        <activity android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_shortcut"
+            android:taskAffinity="one.gentoober.privmsg.settings"
+            android:excludeFromRecents="true" />
         <activity android:name=".MainActivity" android:exported="true">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

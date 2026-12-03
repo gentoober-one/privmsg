@@ -12,15 +12,31 @@ import android.os.Build;
 
 /** Generic notification: no message, sender, or relationship information leaves the app. */
 final class MessageNotifications {
-    private static final String CHANNEL = "mensagens";
+    static final String CHANNEL = "mensagens";
     private MessageNotifications() { }
+
+    static void ensureChannel(Context context) {
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL, "Mensagens", NotificationManager.IMPORTANCE_HIGH);
+            channel.setDescription("Avisa quando uma mensagem ou arquivo chega.");
+            manager.createNotificationChannel(channel);
+        }
+    }
+
+    static boolean channelBlocked(Context context) {
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return true;
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
+        return channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE;
+    }
 
     static void received(Context context) {
         try {
             if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
             NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager == null || !manager.areNotificationsEnabled()) return;
-            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Mensagens", NotificationManager.IMPORTANCE_DEFAULT));
+            ensureChannel(context);
             Intent intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             PendingIntent open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             Notification notification = new Notification.Builder(context, CHANNEL)

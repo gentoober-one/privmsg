@@ -49,6 +49,8 @@ public class BackendTest {
         Future<?> two=pool.submit(() -> {try {b.call("confirm_fingerprints",request(id));}catch(Exception e){throw new RuntimeException(e);}});
         one.get(10,TimeUnit.SECONDS); two.get(10,TimeUnit.SECONDS); pool.shutdown();
         waitFor(() -> conversation(a,id).optBoolean("peer_verified") && conversation(b,id).optBoolean("peer_verified"),"confirmação simultânea não concluída");
+        check("verified".equals(conversation(a,id).getString("state")) && "verified".equals(conversation(b,id).getString("state")),
+            "confirmação bilateral não distinguida da fila de entrega");
         TorBackend.barrier=null;
         TorBackend.loseCondition=(packet) -> { try {
             JSONArray messages=conversation(a,id).getJSONArray("messages");

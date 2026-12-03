@@ -11,6 +11,9 @@ public class TorBackend {
     static volatile CountDownLatch barrier;
     static volatile boolean loseNextReply;
     static volatile java.util.function.Predicate<JSONObject> loseCondition;
+    static volatile java.util.function.Predicate<JSONObject> loseReplies;
+    interface ReplyOverride { byte[] reply(JSONObject packet) throws Exception; }
+    static volatile ReplyOverride replyOverride;
     static volatile boolean networkSuspended;
     static volatile boolean stallNextSend;
     static volatile CountDownLatch stallEntered;
@@ -76,6 +79,11 @@ public class TorBackend {
         TorBackend dest=NETWORK.get(host);
         if(dest==null) throw new Exception("offline");
         JSONObject packet=new JSONObject(new String(payload,java.nio.charset.StandardCharsets.UTF_8));
+        ReplyOverride override=replyOverride;
+        if (override != null) {
+            byte[] injected=override.reply(packet);
+            if (injected != null) return injected;
+        }
         CountDownLatch gate=barrier;
         if(gate!=null && "message".equals(packet.optString("kind"))) {
             gate.countDown(); if(!gate.await(5,TimeUnit.SECONDS)) throw new Exception("barrier timeout");
@@ -84,6 +92,8 @@ public class TorBackend {
         Thread thread=new Thread(task); thread.setDaemon(true); thread.start();
         byte[] result=task.get(5,TimeUnit.SECONDS);
         CountDownLatch sent=sentFrames; if(sent!=null) sent.countDown();
+        java.util.function.Predicate<JSONObject> lossFilter=loseReplies;
+        if(lossFilter!=null && lossFilter.test(packet)) throw new Exception("reply lost");
         if(loseNextReply && (loseCondition == null || loseCondition.test(packet))) { loseNextReply=false; loss.countDown(); throw new Exception("reply lost"); }
         return result;
     }

@@ -14,3 +14,17 @@ Com o dispositivo desbloqueado e a tela livre:
 ```
 
 Em 3 de dezembro de 2026, a sonda passou no Galaxy S20 FE conectado, inclusive para os dois prefixos, e seu pacote foi removido depois da execução.
+
+## Preferência de captura de tela
+
+O mesmo APK inclui uma sonda que abre as configurações e um QR sintético. Ela verifica o bloqueio inicial, a alternância da proteção nas três janelas, o retorno à tela principal e a persistência após reiniciar o processo. Execute com uma instalação limpa da sonda em um emulador ou aparelho de testes desbloqueado.
+
+```sh
+adb -s SERIAL install /tmp/privmsg-invite-ui-probe/dist/inviteuitest.apk
+adb -s SERIAL shell am instrument -w -e phase leave_enabled one.gentoober.inviteuitest/one.gentoober.privmsg.ScreenCaptureProbe
+adb -s SERIAL shell am force-stop one.gentoober.inviteuitest
+adb -s SERIAL shell am instrument -w -e phase persisted one.gentoober.inviteuitest/one.gentoober.privmsg.ScreenCaptureProbe
+adb -s SERIAL uninstall one.gentoober.inviteuitest
+```
+
+As duas fases devem retornar `result=PASS` e `INSTRUMENTATION_CODE: 0`. A segunda fase restaura o bloqueio.

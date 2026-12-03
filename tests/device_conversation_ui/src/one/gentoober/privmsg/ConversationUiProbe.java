@@ -45,12 +45,23 @@ public final class ConversationUiProbe extends Instrumentation {
         }
         return false;
     }
+    private static View find(View view,String text) {
+        if(view instanceof TextView && text.equals(((TextView)view).getText().toString())) return view;
+        if(view instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++) {
+                View match=find(group.getChildAt(i),text);
+                if(match!=null) return match;
+            }
+        }
+        return null;
+    }
     private static JSONObject fixture() throws Exception {
         JSONArray list=new JSONArray();
         list.put(new JSONObject().put("id",id('a')).put("direction","in").put("text","Original"));
         list.put(new JSONObject().put("id",id('b')).put("direction","out").put("text","Resposta").put("reply_to",id('a')).put("delivery","queued"));
         for(int i=0;i<30;i++) list.put(new JSONObject().put("direction","in").put("text","Mensagem sintética " + i));
-        return new JSONObject().put("alias","Primeiro").put("state","connected").put("local_verified",true).put("peer_verified",true).put("messages",list);
+        return new JSONObject().put("alias","Primeiro").put("state","verified").put("local_verified",true).put("peer_verified",true).put("messages",list);
     }
     @Override public void onStart() {
         Bundle result=new Bundle();
@@ -70,7 +81,41 @@ public final class ConversationUiProbe extends Instrumentation {
                 check(box.getChildCount()==32,"initial message count");
                 check(contains(box,"↳ Primeiro: Original"),"initial reply summary");
                 check(((Button)field("sendButton")).isEnabled(),"send should be enabled");
+                check("Contato verificado".contentEquals(((TextView)field("stateLabel")).getText()),"verified contact state missing");
+                check(contains(box,"Aguardando conexão"),"queued delivery state missing");
                 row.set(box.getChildAt(0));
+            });
+            JSONObject awaitingJoin=new JSONObject(value.toString()).put("state","awaiting_join");
+            ui(() -> {
+                invoke("updateConversation",JSONObject.class,awaitingJoin);
+                check("Aguardando confirmação do convite. Verifique se os dois aparelhos estão conectados ao Tor.".contentEquals(((TextView)field("stateLabel")).getText()),"pending invitation receipt state missing");
+                check(!((Button)field("sendButton")).isEnabled(),"send enabled before invitation receipt");
+                check(!((Button)field("attachButton")).isEnabled(),"attachment enabled before invitation receipt");
+                awaitingJoin.put("local_verified",false);
+                invoke("updateConversation",JSONObject.class,awaitingJoin);
+                check(!((Button)field("verifyButton")).isEnabled(),"verification enabled before invitation receipt");
+            });
+            for (String unavailable : new String[] {"key_changed", "blocked", "identity_unavailable", "invite_expired", "invite_used"}) {
+                JSONObject suspended = new JSONObject(value.toString()).put("state", unavailable);
+                ui(() -> {
+                    invoke("updateConversation", JSONObject.class, suspended);
+                    check(!((Button)field("sendButton")).isEnabled(), "send enabled in " + unavailable);
+                    check(!((Button)field("attachButton")).isEnabled(), "attachment enabled in " + unavailable);
+                    check(!((Button)field("verifyButton")).isEnabled(), "verification enabled in " + unavailable);
+                    if ("invite_used".equals(unavailable)) check("Este convite já foi utilizado. Encerre esta conversa e peça um novo convite.".contentEquals(((TextView)field("stateLabel")).getText()), "used invite explanation missing");
+                });
+            }
+            waitForIdleSync();
+            ui(() -> {
+                boolean dismissed=false;
+                for (View window : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    if (find(window,"Convite já utilizado") == null) continue;
+                    View dismiss=find(window,"OK");
+                    check(dismiss != null && dismiss.performClick(), "used invite popup did not dismiss");
+                    dismissed=true;
+                    break;
+                }
+                check(dismissed, "used invite popup missing");
             });
             JSONObject identical=new JSONObject(value.toString());
             identical.put("state","pending").put("local_verified",false);
@@ -78,6 +123,7 @@ public final class ConversationUiProbe extends Instrumentation {
                 invoke("updateConversation",JSONObject.class,identical);
                 check(((LinearLayout)field("messages")).getChildAt(0)==row.get(),"unchanged rows rebuilt");
                 check(!((Button)field("sendButton")).isEnabled(),"controls not updated without rebuild");
+                check(((Button)field("verifyButton")).isEnabled(),"verification did not become available after invitation receipt");
                 check("Pendente de verificação".equals(((TextView)field("stateLabel")).getText().toString()),"state label stale");
             });
             JSONObject changed=new JSONObject(value.toString());
@@ -86,6 +132,8 @@ public final class ConversationUiProbe extends Instrumentation {
                 invoke("updateConversation",JSONObject.class,changed);
                 LinearLayout box=(LinearLayout)field("messages");
                 check(box.getChildAt(0)!=row.get() && contains(box,"Entregue"),"delivery update not rendered");
+                check(!contains(activity.getWindow().getDecorView(),"Aguardando conexão"),"obsolete connection subtitle visible after delivery");
+                check(((Button)field("sendButton")).isEnabled() && ((Button)field("attachButton")).isEnabled(),"verified contact controls were not restored");
                 row.set(box.getChildAt(0));
             });
             changed.put("alias","Segundo");
@@ -137,10 +185,23 @@ public final class ConversationUiProbe extends Instrumentation {
             SystemClock.sleep(400); waitForIdleSync();
             ui(() -> check(((ScrollView)field("pageScroll")).getScrollY()>0,"scroll to latest was skipped"));
             ui(() -> {
+                ((ScrollView)field("pageScroll")).scrollTo(0,0);
+                changed.getJSONArray("messages").getJSONObject(1).put("delivery","queued");
+                invoke("updateConversation",JSONObject.class,new JSONObject(changed.toString()));
+            });
+            SystemClock.sleep(400); waitForIdleSync();
+            ui(() -> check(((ScrollView)field("pageScroll")).getScrollY()==0,"delivery-only update scrolled the reader"));
+            ui(() -> {
+                changed.getJSONArray("messages").put(new JSONObject().put("id",id('9')).put("direction","in").put("text","Nova mensagem recebida"));
+                invoke("updateConversation",JSONObject.class,new JSONObject(changed.toString()));
+            });
+            SystemClock.sleep(400); waitForIdleSync();
+            ui(() -> check(((ScrollView)field("pageScroll")).getScrollY()>0,"new received message did not scroll to latest"));
+            ui(() -> {
                 invoke("openConversation",String.class,id('d'));
                 invoke("updateConversation",JSONObject.class,new JSONObject(changed.toString()));
                 LinearLayout box=(LinearLayout)field("messages");
-                check(box.getChildCount()==33 && box.getChildAt(0)!=row.get(),"switching conversation retained old cache");
+                check(box.getChildCount()==34 && box.getChildAt(0)!=row.get(),"switching conversation retained old cache");
             });
             result.putString("result","PASS: reuse, append, removal, controls, delivery, alias, replies, scrolling and relation switch");
             finish(0,result);

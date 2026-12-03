@@ -41,7 +41,7 @@ def input_message(test, text):
 
 def run(test, hold_seconds):
     test.enable_stay_awake()
-    invite, relation = test.prepare_peer()
+    invite, relation = test.prepare_peer(nickname=DEVICE_ALIAS)
     test.phase = 'interface do aplicativo'
     test.wait_unlocked()
     test.launch()
@@ -52,8 +52,8 @@ def run(test, hold_seconds):
         raise Failure('já existe uma conversa com o apelido reservado para o teste')
     test.phase = 'aceitação do convite sintético'
     test.tap(test.wait_node(text='Aceitar convite'))
-    test.tap(test.wait_node(hint='Apelido para este contato'))
-    input_message(test, DEVICE_ALIAS)
+    test.tap(test.wait_node(hint='Como você aparecerá para o contato'))
+    input_message(test, 'Galaxy Ensaio')
     test.tap(test.wait_node(hint='Cole o convite recebido'))
     input_chunks(test, invite)
     # Do not print the UI tree, the invite, or even its fingerprint/hash.

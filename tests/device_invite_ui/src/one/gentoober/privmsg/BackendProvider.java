@@ -5,6 +5,7 @@ import org.json.JSONArray;
 final class BackendProvider {
     static volatile int acceptCalls;
     static volatile String lastAction;
+    static volatile JSONObject createRequest, acceptRequest;
     static volatile boolean oversized;
     static String syntheticInvite(String prefix) {
         String alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -15,11 +16,18 @@ final class BackendProvider {
     static PrivmsgBackend create(Context context) {
         return (action, args) -> {
             if (action.equals("status")) return new JSONObject().put("ok",true).put("profile",true).put("contacts",new JSONArray());
-            if (action.equals("create_invite") || action.equals("create_invite_v2"))
+            if (action.equals("create_invite") || action.equals("create_invite_v2")) {
+                createRequest = args;
                 return new JSONObject().put("ok",true).put("invite",syntheticInvite(action.endsWith("_v2") ? "privmsg2:" : "privmsg1:") + (oversized ? syntheticInvite("") + syntheticInvite("") : ""));
+            }
             if (action.equals("accept_invite") || action.equals("accept_invite_v2")) {
                 lastAction=action;
-                if (++acceptCalls == 1) throw new Exception("synthetic failure");
+                acceptRequest = args;
+                ++acceptCalls;
+                // Exercise the real UI error mapping with an isolated backend.
+                String[] failures = {"already_added", "ended", "expired", "invalid", "contact_limit"};
+                if (acceptCalls <= failures.length) throw new PrivmsgBackend.InviteException(failures[acceptCalls - 1]);
+                if (acceptCalls == 7) throw new Exception("synthetic failure");
                 return new JSONObject().put("ok",true);
             }
             throw new Exception("unexpected action");

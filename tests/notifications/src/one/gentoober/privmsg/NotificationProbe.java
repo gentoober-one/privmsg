@@ -21,6 +21,13 @@ public final class NotificationProbe extends Instrumentation {
             activity = startActivitySync(open);
             NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager == null || !manager.areNotificationsEnabled()) throw new IllegalStateException("permission");
+            MessageNotifications.ensureChannel(context);
+            android.app.NotificationChannel channel = manager.getNotificationChannel(MessageNotifications.CHANNEL);
+            if (channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_HIGH || MessageNotifications.channelBlocked(context))
+                throw new IllegalStateException("message channel");
+            MessageNotifications.ensureChannel(context);
+            if (manager.getNotificationChannel(MessageNotifications.CHANNEL).getImportance() != channel.getImportance())
+                throw new IllegalStateException("message channel changed");
             manager.cancelAll();
             ConnectionService.enable(context);
             boolean running = false;

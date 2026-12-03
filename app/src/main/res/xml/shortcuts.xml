@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="settings"
+        android:icon="@android:drawable/ic_menu_preferences"
+        android:shortcutShortLabel="@string/settings_shortcut">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="one.gentoober.privmsg"
+            android:targetClass="one.gentoober.privmsg.SettingsActivity" />
+    </shortcut>
+</shortcuts>

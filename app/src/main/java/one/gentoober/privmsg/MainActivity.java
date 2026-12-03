@@ -2,10 +2,11 @@ package one.gentoober.privmsg;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Dialog;
 import android.app.NotificationManager;
-import android.app.AlertDialog;
-import android.app.ProgressDialog;
 import android.content.Intent;
+import android.content.DialogInterface;
+import android.content.res.ColorStateList;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
@@ -16,6 +17,9 @@ import android.provider.OpenableColumns;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Build;
 import android.os.Handler;
@@ -24,15 +28,20 @@ import android.os.PersistableBundle;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.Window;
+import android.view.WindowInsets;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.ScrollView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -41,11 +50,12 @@ import java.util.concurrent.Executors;
 
 /** Interface do aplicativo. Nenhuma decisão de confiança é tomada pela interface. */
 public final class MainActivity extends Activity {
-    private static final int BG = Color.rgb(14, 20, 32);
-    private static final int FG = Color.rgb(239, 244, 252);
-    private static final int MUTED = Color.rgb(188, 202, 222);
-    private static final int SENT = Color.rgb(36, 77, 105);
-    private static final int RECEIVED = Color.rgb(54, 46, 83);
+    private static final int BG = 0xFF0B0A10;
+    private static final int SURFACE = 0xFF16131E, BAR = 0xFF1B1328, PURPLE = 0xFF7E4FD8, GREEN = 0xFF3DDC84;
+    private static final int FG = 0xFFF2EEFA;
+    private static final int MUTED = 0xFF9C94B0;
+    private static final int SENT = 0xFF4A2A84;
+    private static final int RECEIVED = 0xFF1F1B29;
     private static final int NOTIFICATION_PERMISSION = 41;
     private static final int PICK_ATTACHMENT = 42, SAVE_ATTACHMENT = 43;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -55,18 +65,20 @@ public final class MainActivity extends Activity {
     private ScrollView pageScroll;
     private LinearLayout replyPreview;
     private TextView replyDescription;
-    private TextView stateLabel;
+    private TextView conversationTitle, conversationAvatar, stateLabel;
     private Button sendButton, verifyButton, attachButton;
     private EditText composer;
     private String conversation, pendingRelation, pendingAttachment, replyingTo;
     private JSONObject currentConversation;
+    private JSONObject pendingHomeStatus;
     // Only the last rendered snapshot is retained. State and controls are
     // still refreshed on every poll, even when message views are unchanged.
     private byte[] renderedMessagesDigest;
     private String renderedAlias;
     private java.util.List<byte[]> renderedItemDigests;
-    private boolean destroyed, inFlightPoll, enableAfterPermission, scrollToLatest;
-    private ProgressDialog progress;
+    private java.util.Set<String> displayedMessageIds;
+    private boolean destroyed, inFlightPoll, enableAfterPermission, scrollToLatest, homeMenuOpen, inviteUsedNoticeShown;
+    private Dialog progress;
 
     private interface Result { void accept(JSONObject value); }
     private JSONObject args(String key, Object value) {
@@ -75,31 +87,56 @@ public final class MainActivity extends Activity {
         return result;
     }
     private void call(String action, JSONObject input, Result callback, boolean quiet) {
+        boolean acceptingInvite = "accept_invite".equals(action) || "accept_invite_v2".equals(action);
         if (!quiet) {
-            String detail = action.equals("create_invite") || action.equals("accept_invite")
+            String detail = acceptingInvite || "create_invite".equals(action) || "create_invite_v2".equals(action)
                     ? "Preparando a relação e conectando ao Tor. Pode levar alguns minutos."
                     : "Aguarde um instante…";
-            progress = new ProgressDialog(this);
-            progress.setMessage(detail);
-            progress.setIndeterminate(true);
-            progress.setCancelable(false);
-            progress.show();
+            progress = progressCard(detail);
         }
         worker.execute(() -> {
             JSONObject result = null;
-            try { result = backend.call(action, input); } catch (Exception ignored) { }
+            String errorCode = null;
+            try { result = backend.call(action, input); }
+            catch (PrivmsgBackend.InviteException error) { errorCode = error.code; }
+            catch (Exception ignored) { }
             final JSONObject value = result;
+            final String failure = errorCode;
             main.post(() -> {
                 if (!quiet && progress != null) { progress.dismiss(); progress = null; }
                 if (destroyed) return;
                 if (value == null || !value.optBoolean("ok", false)) {
-                    if (!quiet) alert("Não foi possível concluir", action.equals("accept_invite")
-                            ? "Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se o Tor está disponível."
-                            : "Verifique a conexão e tente novamente. Os detalhes não foram registrados no aplicativo.");
+                    if (!quiet) {
+                        if (acceptingInvite && failure != null) showInviteError(failure);
+                        else alert("Não foi possível concluir", acceptingInvite
+                                ? "Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se o Tor está disponível."
+                                : "Verifique a conexão e tente novamente. Os detalhes não foram registrados no aplicativo.");
+                    }
                     callback.accept(null);
                 } else callback.accept(value);
             });
         });
+    }
+    private void showInviteError(String code) {
+        switch (code) {
+            case "already_added":
+                alert("Convite já adicionado", "Este convite já foi aceito neste aparelho. Abra a conversa existente.");
+                break;
+            case "ended":
+                alert("Convite já encerrado", "A conversa deste convite já foi encerrada neste aparelho. Peça um novo convite.");
+                break;
+            case "expired":
+                alert("Convite expirado", "Este convite passou do prazo de validade. Peça um novo convite.");
+                break;
+            case "invalid":
+                alert("Convite inválido", "Confira se o convite foi copiado por inteiro ou peça um novo.");
+                break;
+            case "contact_limit":
+                alert("Limite de conversas", "Encerre uma conversa para adicionar outra.");
+                break;
+            default:
+                alert("Não foi possível concluir", "Não foi possível aceitar o convite. Verifique a conexão e tente novamente.");
+        }
     }
     private final Runnable poll = new Runnable() {
         @Override public void run() {
@@ -124,9 +161,10 @@ public final class MainActivity extends Activity {
     };
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
+        ScreenCaptureSettings.apply(this, getWindow());
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (state != null) { pendingRelation = state.getString("pendingRelation"); pendingAttachment = state.getString("pendingAttachment"); }
         backend = BackendProvider.create(getApplicationContext());
         showLoading();
@@ -137,7 +175,12 @@ public final class MainActivity extends Activity {
         state.putString("pendingAttachment", pendingAttachment);
         super.onSaveInstanceState(state);
     }
-    @Override public void onResume() { super.onResume(); main.removeCallbacks(poll); main.postDelayed(poll, 5000); }
+    @Override public void onResume() {
+        super.onResume();
+        ScreenCaptureSettings.apply(this, getWindow());
+        main.removeCallbacks(poll);
+        main.postDelayed(poll, 5000);
+    }
     @Override public void onPause() { main.removeCallbacks(poll); super.onPause(); }
     @Override public void onDestroy() { destroyed = true; if (progress != null) { progress.dismiss(); progress = null; } main.removeCallbacksAndMessages(null); worker.shutdownNow(); super.onDestroy(); }
     @Override public void onBackPressed() {
@@ -146,10 +189,10 @@ public final class MainActivity extends Activity {
     private int dp(int n) { return (int) (n * getResources().getDisplayMetrics().density + .5f); }
     private TextView text(String value, int size, int color, boolean bold) {
         TextView result = new TextView(this); result.setText(value); result.setTextSize(size); result.setTextColor(color);
-        if (bold) result.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        result.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
         return result;
     }
-    private void frame(String heading, String detail) {
+    private TextView frame(String heading, String detail) {
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
         pageScroll = scroll;
         root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(22), dp(24), dp(22), dp(24));
@@ -157,6 +200,7 @@ public final class MainActivity extends Activity {
         TextView top = text("PRIVMSG", 12, Color.rgb(140, 194, 255), true); root.addView(top);
         TextView title = text(heading, 27, FG, true); title.setPadding(0, dp(10), 0, dp(5)); root.addView(title);
         if (detail != null) { TextView subtitle = text(detail, 15, MUTED, false); subtitle.setPadding(0, 0, 0, dp(20)); root.addView(subtitle); }
+        return title;
     }
     private Button button(String label, Runnable action) {
         Button result = new Button(this); result.setText(label); result.setAllCaps(false); result.setOnClickListener(v -> action.run());
@@ -167,66 +211,350 @@ public final class MainActivity extends Activity {
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         e.setImeOptions(e.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         if (Build.VERSION.SDK_INT >= 26) e.setImportantForAutofill(EditText.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        GradientDrawable background = shape(0xFF2A2338, dp(14)); background.setStroke(dp(1), 0x40B78CFF);
+        e.setBackground(background); e.setPadding(dp(16), dp(12), dp(16), dp(12)); e.setTextSize(15);
+        GradientDrawable cursor = shape(GREEN, dp(1)); cursor.setSize(dp(2), dp(20)); e.setTextCursorDrawable(cursor);
+        e.setHighlightColor(0x667E4FD8);
         return e;
     }
-    private void alert(String title, String description) { new AlertDialog.Builder(this).setTitle(title).setMessage(description).setPositiveButton("OK", null).show(); }
+    private void showDialog(Dialog dialog) {
+        ScreenCaptureSettings.apply(this, dialog.getWindow());
+        dialog.show();
+        if (dialog instanceof CardDialog || dialog instanceof MenuDialog) {
+            Window window = dialog.getWindow();
+            if (window != null) window.setLayout(Math.min(getResources().getDisplayMetrics().widthPixels - dp(40), dp(420)), -2);
+        }
+    }
+
+    private GradientDrawable cardBackground(float radius) {
+        GradientDrawable background = shape(0xFF1E1929, radius);
+        background.setStroke(dp(1), 0x40B78CFF);
+        return background;
+    }
+    private Button cardButton(String label, boolean primary, boolean danger) {
+        Button button = new Button(this); button.setText(label); button.setAllCaps(false); button.setTextSize(15);
+        button.setMinHeight(dp(48)); button.setMinimumWidth(0); button.setPadding(dp(16), dp(8), dp(16), dp(8));
+        button.setTextColor(primary ? (danger ? Color.WHITE : BG) : MUTED);
+        button.setBackground(ripple(primary ? shape(danger ? 0xFFFF6B7A : GREEN, dp(22)) : null, shape(Color.WHITE, dp(22))));
+        return button;
+    }
+    private final class CardDialog extends Dialog {
+        private final java.util.Map<Integer, Button> buttons = new java.util.HashMap<>();
+        CardDialog(CardBuilder spec) {
+            super(MainActivity.this);
+            requestWindowFeature(Window.FEATURE_NO_TITLE);
+            LinearLayout box = new LinearLayout(MainActivity.this); box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(24), dp(22), dp(24), dp(16)); box.setBackground(cardBackground(dp(26)));
+            ScrollView scroll = new ScrollView(MainActivity.this) {
+                @Override protected void onMeasure(int width, int height) {
+                    int limit = (int) (getResources().getDisplayMetrics().heightPixels * .58f);
+                    if (View.MeasureSpec.getMode(height) != View.MeasureSpec.UNSPECIFIED)
+                        limit = Math.min(limit, View.MeasureSpec.getSize(height));
+                    super.onMeasure(width, View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST));
+                }
+            };
+            scroll.setFillViewport(false);
+            LinearLayout contents = new LinearLayout(MainActivity.this); contents.setOrientation(LinearLayout.VERTICAL);
+            scroll.addView(contents); box.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+            if (spec.title != null) contents.addView(text(spec.title, 19, FG, true));
+            if (spec.message != null) {
+                TextView detail = text(spec.message, 15, MUTED, false); detail.setLineSpacing(0, 1.2f); detail.setPadding(0, dp(10), 0, 0); contents.addView(detail);
+            }
+            if (spec.extra != null) {
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.setMargins(0, dp(14), 0, 0);
+                contents.addView(spec.extra, params);
+            }
+            int count = (spec.negative == null ? 0 : 1) + (spec.neutral == null ? 0 : 1) + (spec.positive == null ? 0 : 1);
+            LinearLayout actions = new LinearLayout(MainActivity.this);
+            actions.setOrientation(count > 2 ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL); actions.setPadding(0, dp(18), 0, 0);
+            addCardAction(actions, spec.negative, DialogInterface.BUTTON_NEGATIVE, spec.negativeAction, false, false);
+            addCardAction(actions, spec.neutral, DialogInterface.BUTTON_NEUTRAL, spec.neutralAction, false, false);
+            addCardAction(actions, spec.positive, DialogInterface.BUTTON_POSITIVE, spec.positiveAction, true, spec.danger);
+            box.addView(actions); setContentView(box);
+            if (getWindow() != null) {
+                getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                getWindow().setDimAmount(.62f);
+            }
+        }
+        private void addCardAction(LinearLayout actions, String label, int which, DialogInterface.OnClickListener listener, boolean primary, boolean danger) {
+            if (label == null) return;
+            Button button = cardButton(label, primary, danger); buttons.put(which, button);
+            button.setOnClickListener(v -> { dismiss(); if (listener != null) listener.onClick(this, which); });
+            actions.addView(button, new LinearLayout.LayoutParams(actions.getOrientation() == LinearLayout.VERTICAL ? -1 : -2, -2));
+        }
+        Button getButton(int which) { return buttons.get(which); }
+    }
+    private final class CardBuilder {
+        String title, message, positive, negative, neutral;
+        View extra;
+        boolean danger;
+        DialogInterface.OnClickListener positiveAction, negativeAction, neutralAction;
+        CardBuilder setTitle(String value) { title = value; return this; }
+        CardBuilder setMessage(String value) { message = value; return this; }
+        CardBuilder setView(View value) { extra = value; return this; }
+        CardBuilder setDanger() { danger = true; return this; }
+        CardBuilder setPositiveButton(String label, DialogInterface.OnClickListener action) { positive = label; positiveAction = action; return this; }
+        CardBuilder setNegativeButton(String label, DialogInterface.OnClickListener action) { negative = label; negativeAction = action; return this; }
+        CardBuilder setNeutralButton(String label, DialogInterface.OnClickListener action) { neutral = label; neutralAction = action; return this; }
+        CardDialog create() { return new CardDialog(this); }
+    }
+    private Dialog progressCard(String detail) {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.HORIZONTAL); box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(dp(22), dp(20), dp(22), dp(20)); box.setBackground(cardBackground(dp(26)));
+        ProgressBar spinner = new ProgressBar(this); spinner.setIndeterminate(true); spinner.setIndeterminateTintList(ColorStateList.valueOf(GREEN));
+        box.addView(spinner, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        TextView message = text(detail, 15, FG, false); message.setPadding(dp(16), 0, 0, 0); box.addView(message, new LinearLayout.LayoutParams(0, -2, 1));
+        Dialog dialog = new Dialog(this); dialog.requestWindowFeature(Window.FEATURE_NO_TITLE); dialog.setContentView(box); dialog.setCancelable(false);
+        if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        ScreenCaptureSettings.apply(this, dialog.getWindow()); dialog.show();
+        if (dialog.getWindow() != null) dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels - dp(40), dp(420)), -2);
+        return dialog;
+    }
+    private void alert(String title, String description) {
+        showDialog(new CardBuilder().setTitle(title).setMessage(description).setPositiveButton("OK", null).create());
+    }
     private void showLoading() { frame("Carregando", "Abrindo seu perfil privado…"); }
     private void loadHome() { call("status", new JSONObject(), value -> {
         if (conversation != null) return;
         if (value != null) renderHome(value);
         else { frame("Perfil indisponível", "Não foi possível abrir o estado privado."); button("Tentar novamente", this::loadHome); }
     }, false); }
-    private void renderHome(JSONObject status) {
-        if (!status.optBoolean("profile", false)) {
-            frame("Seu perfil privado", "Não é necessário informar telefone, e-mail ou nome civil.");
-            button("Criar perfil", () -> call("create_profile", new JSONObject(), value -> { if (value != null) loadHome(); }, false));
-            return;
-        }
-        frame("Conversas", "Mantenha o aplicativo ativo para enviar e receber mensagens.");
-        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (manager != null && !manager.areNotificationsEnabled()) button("Ativar notificações", this::requestNotifications);
-        if (ConnectionService.isEnabled()) {
-            button("Desativar conexão em segundo plano", () -> {
-                ConnectionService.disable(this); loadHome();
-            });
-        } else button("Ativar conexão em segundo plano", this::requestBackgroundConnection);
-        button("Criar convite", this::createInvite);
-        button("Aceitar convite", this::acceptInvite);
-        TextView label = text("Seus contatos", 17, FG, true); label.setPadding(0, dp(18), 0, dp(8)); root.addView(label);
-        JSONArray contacts = status.optJSONArray("contacts");
-        if (contacts == null || contacts.length() == 0) { root.addView(text("Nenhuma conversa ainda.", 15, MUTED, false)); return; }
-        for (int i = 0; i < contacts.length(); i++) {
-            JSONObject item = contacts.optJSONObject(i); if (item == null) continue;
-            final String id = item.optString("id", "");
-            if (id.isEmpty()) continue;
-            String alias = item.optString("alias", "Contato");
-            String state = displayState(item.optString("state", "pending"));
-            button(alias + "  ·  " + state, () -> openConversation(id));
+    private static GradientDrawable shape(int color, float radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color); drawable.setCornerRadius(radius);
+        return drawable;
+    }
+    private static GradientDrawable oval(int color) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.OVAL); drawable.setColor(color);
+        return drawable;
+    }
+    private static Drawable ripple(Drawable content, Drawable mask) {
+        return new RippleDrawable(ColorStateList.valueOf(0x33B78CFF), content, mask);
+    }
+    private TextView avatar(String name, int size) {
+        String label = name == null ? "" : name.trim();
+        String initial = label.isEmpty() ? "?" : label.substring(0, label.offsetByCodePoints(0, 1)).toUpperCase(java.util.Locale.ROOT);
+        int[] colors = {PURPLE, 0xFF2A9D68, 0xFF5B3BA8, 0xFF1F8F7A, 0xFF9B59D0, 0xFF3C7D4F};
+        int color = colors[Math.abs(label.hashCode() % colors.length)];
+        TextView view = text(initial, size * 2 / 5, Color.WHITE, true);
+        view.setGravity(Gravity.CENTER);
+        GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{color, 0xFF3B2266});
+        background.setShape(GradientDrawable.OVAL); view.setBackground(background);
+        return view;
+    }
+    private TextView logo(int size) {
+        TextView view = text("●", size / 3, GREEN, true); view.setGravity(Gravity.CENTER);
+        GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{PURPLE, 0xFF3B2266});
+        background.setShape(GradientDrawable.OVAL); background.setStroke(dp(2), GREEN);
+        view.setBackground(background); return view;
+    }
+    private LinearLayout screen() {
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL); screen.setBackgroundColor(BG);
+        root = screen;
+        setContentView(screen); return screen;
+    }
+    private TextView action(String label, Runnable run) {
+        TextView view = text(label, 15, FG, true); view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(12), dp(10), dp(12), dp(10));
+        view.setBackground(ripple(null, oval(Color.WHITE)));
+        view.setOnClickListener(v -> run.run());
+        return view;
+    }
+    private void menuClosed() {
+        homeMenuOpen = false;
+        JSONObject pending = pendingHomeStatus;
+        pendingHomeStatus = null;
+        if (pending != null && conversation == null && !destroyed) renderHome(pending);
+    }
+    private final class MenuDialog extends Dialog {
+        MenuDialog(View anchor, String[] labels, Runnable[] actions, int dangerFrom) {
+            super(MainActivity.this);
+            requestWindowFeature(Window.FEATURE_NO_TITLE);
+            LinearLayout list = new LinearLayout(MainActivity.this); list.setOrientation(LinearLayout.VERTICAL);
+            list.setPadding(dp(6), dp(6), dp(6), dp(6)); list.setBackground(cardBackground(dp(18)));
+            for (int i = 0; i < labels.length; i++) {
+                final Runnable action = actions[i];
+                TextView item = text(labels[i], 15, i >= dangerFrom ? 0xFFFF6B7A : FG, false);
+                item.setPadding(dp(16), dp(13), dp(16), dp(13));
+                item.setBackground(ripple(null, shape(Color.WHITE, dp(12))));
+                item.setOnClickListener(v -> { dismiss(); action.run(); }); list.addView(item);
+            }
+            setContentView(list);
+            Window window = getWindow();
+            if (window != null) {
+                window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                window.setGravity(Gravity.TOP | Gravity.END);
+                int[] location = new int[2]; anchor.getLocationOnScreen(location);
+                WindowManager.LayoutParams params = window.getAttributes(); params.y = Math.max(0, location[1] - dp(4)); params.x = dp(12); window.setAttributes(params);
+            }
         }
     }
+    private void popup(View anchor, String[] labels, Runnable[] actions, int dangerFrom, boolean home) {
+        MenuDialog dialog = new MenuDialog(anchor, labels, actions, dangerFrom);
+        if (home) { homeMenuOpen = true; dialog.setOnDismissListener(ignored -> menuClosed()); }
+        showDialog(dialog);
+        if (dialog.getWindow() != null) dialog.getWindow().setLayout(dp(280), -2);
+    }
+    private int navInset() {
+        WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+        if (insets == null) return 0;
+        if (Build.VERSION.SDK_INT >= 30) return insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+        return insets.getSystemWindowInsetBottom();
+    }
+    private LinearLayout sheetItem(String glyph, int color, String title, String detail, Runnable action) {
+        LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL); row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(10), dp(10), dp(10)); row.setBackground(ripple(null, shape(Color.WHITE, dp(16))));
+        TextView icon = text(glyph, 20, Color.WHITE, true); icon.setGravity(Gravity.CENTER);
+        GradientDrawable gradient = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{color, 0xFF3B2266}); gradient.setShape(GradientDrawable.OVAL); icon.setBackground(gradient);
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(46), dp(46)); iconParams.setMargins(0, 0, dp(14), 0); row.addView(icon, iconParams);
+        LinearLayout labels = new LinearLayout(this); labels.setOrientation(LinearLayout.VERTICAL); labels.addView(text(title, 16, FG, true));
+        TextView description = text(detail, 13, MUTED, false); description.setPadding(0, dp(2), 0, 0); labels.addView(description);
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1)); row.setOnClickListener(v -> action.run()); return row;
+    }
+    private void inviteSheet() {
+        Dialog dialog = new Dialog(this); dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable(); bg.setColor(0xFF1E1929); float radius = dp(28);
+        bg.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0}); bg.setStroke(dp(1), 0x40B78CFF); box.setBackground(bg);
+        box.setPadding(dp(14), dp(10), dp(14), dp(18) + navInset());
+        View handle = new View(this); handle.setBackground(shape(0xFF4A4258, dp(3)));
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dp(40), dp(5)); handleParams.gravity = Gravity.CENTER_HORIZONTAL; handleParams.setMargins(0, 0, 0, dp(14)); box.addView(handle, handleParams);
+        TextView title = text("Nova conversa", 18, FG, true); title.setPadding(dp(10), 0, 0, dp(8)); box.addView(title);
+        box.addView(sheetItem("✉", PURPLE, "Criar convite", "Gere um convite e envie por um canal privado", () -> { dialog.dismiss(); createInvite(); }));
+        box.addView(sheetItem("⚿", 0xFF2A9D68, "Aceitar convite", "Cole o convite recebido do seu contato", () -> { dialog.dismiss(); acceptInvite(); }));
+        dialog.setContentView(box);
+        Window window = dialog.getWindow();
+        if (window != null) { window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); window.setGravity(Gravity.BOTTOM); window.setWindowAnimations(android.R.style.Animation_InputMethod); }
+        homeMenuOpen = true; dialog.setOnDismissListener(ignored -> menuClosed());
+        ScreenCaptureSettings.apply(this, window); dialog.show(); if (window != null) window.setLayout(-1, -2);
+    }
+    private void homeMenu(View anchor) {
+        boolean active = ConnectionService.isEnabled();
+        popup(anchor, new String[]{"Notificações de mensagens", active ? "Desativar conexão em segundo plano" : "Ativar conexão em segundo plano", "Configurações"},
+            new Runnable[]{this::requestNotifications, () -> { if (active) { ConnectionService.disable(this); loadHome(); } else requestBackgroundConnection(); }, () -> startActivity(new Intent(this, SettingsActivity.class))}, 3, true);
+    }
+    private void renderHome(JSONObject status) {
+        if (homeMenuOpen) { pendingHomeStatus = status; return; }
+        if (!status.optBoolean("profile", false)) {
+            LinearLayout screen = screen(); screen.setGravity(Gravity.CENTER_HORIZONTAL);
+            LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL); body.setGravity(Gravity.CENTER);
+            body.setPadding(dp(32), 0, dp(32), dp(24)); screen.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+            body.addView(logo(120), new LinearLayout.LayoutParams(dp(120), dp(120)));
+            TextView title = text("Privmsg", 30, FG, true); title.setPadding(0, dp(24), 0, dp(8)); body.addView(title);
+            TextView info = text("Mensagens cifradas com OpenPGP, entregues por serviços onion do Tor.\nSem telefone, e-mail ou nome civil.", 15, MUTED, false);
+            info.setGravity(Gravity.CENTER); body.addView(info);
+            TextView create = action("Criar perfil", () -> call("create_profile", new JSONObject(), value -> { if (value != null) loadHome(); }, false));
+            create.setTextColor(BG); create.setBackground(ripple(shape(GREEN, dp(24)), shape(Color.WHITE, dp(24))));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(dp(32), 0, dp(32), dp(32)); screen.addView(create, lp);
+            return;
+        }
+        LinearLayout screen = screen();
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL); top.setPadding(dp(18), 0, dp(4), 0); top.setBackgroundColor(BAR);
+        top.addView(logo(32), new LinearLayout.LayoutParams(dp(32), dp(32)));
+        LinearLayout titles = new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL); titles.setPadding(dp(12), 0, 0, 0);
+        titles.addView(text("Privmsg", 18, FG, true)); titles.addView(text("Tor · OpenPGP", 13, GREEN, false));
+        top.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView more = action("⋮", () -> {}); more.setContentDescription("Mais opções"); more.setOnClickListener(this::homeMenu); top.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        screen.addView(top, new LinearLayout.LayoutParams(-1, dp(60)));
+        FrameLayout body = new FrameLayout(this); screen.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true);
+        LinearLayout list = new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL); scroll.addView(list); body.addView(scroll);
+        JSONArray contacts = status.optJSONArray("contacts");
+        int shown = 0;
+        if (contacts != null) for (int i = 0; i < contacts.length(); i++) {
+            JSONObject item = contacts.optJSONObject(i); if (item == null) continue;
+            String id = item.optString("id", ""); if (id.isEmpty()) continue;
+            String alias = item.optString("alias", "Contato");
+            LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.setBackground(ripple(null, shape(Color.WHITE, 0))); row.setOnClickListener(v -> openConversation(id));
+            row.addView(avatar(alias, 54), new LinearLayout.LayoutParams(dp(54), dp(54)));
+            LinearLayout column = new LinearLayout(this); column.setOrientation(LinearLayout.VERTICAL); column.setPadding(dp(14), 0, 0, 0);
+            column.addView(text(alias, 16, FG, true)); column.addView(text(displayState(item.optString("state", "pending")), 14, MUTED, false));
+            row.addView(column, new LinearLayout.LayoutParams(0, -2, 1)); list.addView(row); shown++;
+        }
+        if (shown == 0) {
+            LinearLayout empty = new LinearLayout(this); empty.setOrientation(LinearLayout.VERTICAL); empty.setGravity(Gravity.CENTER); empty.setPadding(dp(40), dp(80), dp(40), dp(40));
+            empty.addView(logo(72), new LinearLayout.LayoutParams(dp(72), dp(72)));
+            TextView title = text("Nenhuma conversa ainda", 18, FG, true); title.setPadding(0, dp(18), 0, dp(6)); empty.addView(title);
+            TextView info = text("Toque no botão verde para criar ou aceitar um convite.", 14, MUTED, false); info.setGravity(Gravity.CENTER); empty.addView(info); list.addView(empty);
+        }
+        TextView fab = text("+", 28, BG, true); fab.setGravity(Gravity.CENTER); fab.setElevation(dp(6));
+        fab.setContentDescription("Criar ou aceitar convite"); fab.setBackground(ripple(oval(GREEN), oval(Color.WHITE)));
+        fab.setOnClickListener(v -> inviteSheet());
+        FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(dp(58), dp(58), Gravity.BOTTOM | Gravity.END);
+        fp.setMargins(0, 0, dp(20), dp(20)); body.addView(fab, fp);
+    }
+    private EditText inviteField(LinearLayout fields, String title, String hint) {
+        EditText field = input(hint);
+        field.setId(View.generateViewId());
+        TextView label = text(title, 14, FG, true);
+        label.setLabelFor(field.getId());
+        fields.addView(label);
+        fields.addView(field);
+        return field;
+    }
+    private CheckBox anonymousNickname(LinearLayout fields, EditText nickname) {
+        CheckBox anonymous = new CheckBox(this);
+        anonymous.setText("Usar apelido aleatório");
+        anonymous.setOnCheckedChangeListener((button, checked) -> nickname.setEnabled(!checked));
+        fields.addView(anonymous);
+        return anonymous;
+    }
+    private View scrollInviteFields(LinearLayout fields) {
+        fields.setPadding(dp(20), dp(8), dp(20), 0);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        return fields;
+    }
+    private boolean addNickname(JSONObject request, EditText nickname, CheckBox anonymous) {
+        try {
+            if (anonymous.isChecked()) request.put("anonymous", true);
+            else request.put("nickname", RelationNickname.validate(nickname.getText().toString()));
+            return true;
+        } catch (IllegalArgumentException invalid) {
+            nickname.setError("Informe um apelido de até 32 caracteres em uma linha ou escolha um apelido aleatório.");
+            nickname.requestFocus();
+        } catch (org.json.JSONException invalid) { return false; }
+        return false;
+    }
     private void createInvite() {
-        final EditText alias = input("Apelido para este contato");
-        LinearLayout fields = new LinearLayout(this); fields.setPadding(dp(20), 0, dp(20), 0); fields.setOrientation(LinearLayout.VERTICAL);
-        fields.addView(alias);
-        android.widget.CheckBox restricted = new android.widget.CheckBox(this);
+        LinearLayout fields = new LinearLayout(this);
+        final EditText alias = inviteField(fields, "Nome do chat", "Como o contato aparecerá para você");
+        final EditText nickname = inviteField(fields, "Apelido", "Como você aparecerá para o contato");
+        CheckBox anonymous = anonymousNickname(fields, nickname);
+        CheckBox restricted = new CheckBox(this);
         restricted.setText("Convite com acesso restrito (experimental)");
         fields.addView(restricted);
         fields.addView(text("Requer uma versão compatível. Quem tiver o convite pode tentar acessar o contato; compartilhe-o por um canal privado.", 13, MUTED, false));
-        new AlertDialog.Builder(this).setTitle("Criar convite").setMessage("O apelido fica apenas neste aparelho.").setView(fields)
-            .setNegativeButton("Cancelar", null).setPositiveButton("Criar", (d, w) -> {
-                String name = alias.getText().toString().trim();
-                if (name.isEmpty()) { alert("Apelido necessário", "Escolha um apelido local para identificar o contato."); return; }
-                call(restricted.isChecked() ? "create_invite_v2" : "create_invite", args("alias", name), result -> {
-                    if (result == null) return;
-                    String invite = result.optString("invite", "");
-                    if (invite.isEmpty()) { alert("Convite indisponível", "Não foi possível criar o convite."); return; }
-                    loadHome();
-                    showInviteOptions(invite);
-                }, false);
-            }).show();
+        CardDialog dialog = new CardBuilder().setTitle("Criar convite").setView(scrollInviteFields(fields))
+            .setNegativeButton("Cancelar", null).setPositiveButton("Criar", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String name = alias.getText().toString().trim();
+            if (name.isEmpty() || name.length() > 80) {
+                alias.setError("Informe um nome para o chat de até 80 caracteres.");
+                alias.requestFocus();
+                return;
+            }
+            JSONObject request = args("alias", name);
+            if (!addNickname(request, nickname, anonymous)) return;
+            Button submit = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+            submit.setEnabled(false);
+            call(restricted.isChecked() ? "create_invite_v2" : "create_invite", request, result -> {
+                if (result == null) { submit.setEnabled(true); return; }
+                String invite = result.optString("invite", "");
+                if (invite.isEmpty()) { submit.setEnabled(true); alert("Convite indisponível", "Não foi possível criar o convite."); return; }
+                dialog.dismiss();
+                loadHome();
+                showInviteOptions(invite);
+            }, false);
+        }));
+        showDialog(dialog);
     }
     private void showInviteOptions(String invite) {
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Convite privado")
+        CardDialog dialog=new CardBuilder().setTitle("Convite privado")
             .setMessage("Quem tiver este convite pode tentar usá-lo. Compartilhe apenas por um canal privado. Ao copiar ou compartilhar, outros aplicativos e o histórico da área de transferência podem guardar uma cópia.")
             .setPositiveButton("Compartilhar", (d,w) -> {
                 Intent share=new Intent(Intent.ACTION_SEND); share.setType("text/plain"); share.putExtra(Intent.EXTRA_TEXT,invite);
@@ -235,8 +563,7 @@ public final class MainActivity extends Activity {
             .setNeutralButton("Mostrar QR", (d,w) -> showInviteQr(invite))
             .setNegativeButton("Copiar", (d,w) -> copyInvite(invite))
             .create();
-        if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        dialog.show();
+        showDialog(dialog);
     }
     private void copyInvite(String invite) {
         ClipboardManager clipboard=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
@@ -261,73 +588,101 @@ public final class MainActivity extends Activity {
             main.post(() -> {
                 if(destroyed) { if(value!=null)value.recycle(); return; }
                 if(value==null) {
-                    AlertDialog unavailable=new AlertDialog.Builder(this).setTitle("QR indisponível")
+                    CardDialog unavailable=new CardBuilder().setTitle("QR indisponível")
                         .setMessage("Não foi possível exibir este convite em um único QR. Você ainda pode copiá-lo ou compartilhá-lo por um canal privado.")
                         .setPositiveButton("Copiar",(d,w)->copyInvite(invite))
                         .setNegativeButton("Compartilhar",(d,w)-> {
                             Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");share.putExtra(Intent.EXTRA_TEXT,invite);
                             startActivity(Intent.createChooser(share,"Compartilhar convite privado"));
                         }).create();
-                    if(unavailable.getWindow()!=null)unavailable.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                    unavailable.show();
+                    showDialog(unavailable);
                     return;
                 }
                 ImageView image=new ImageView(this); image.setImageBitmap(value); image.setAdjustViewBounds(true);
                 image.setContentDescription("QR do convite privado"); image.setBackgroundColor(Color.WHITE);
                 if(image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)
                     ((android.graphics.drawable.BitmapDrawable)image.getDrawable()).setFilterBitmap(false);
-                AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Convite privado")
+                CardDialog dialog=new CardBuilder().setTitle("Convite privado")
                     .setMessage("Mostre somente ao contato. Um leitor de QR de outro aplicativo também pode guardar o convite.")
                     .setView(image).setNegativeButton("Voltar",(d,w)->showInviteOptions(invite)).setPositiveButton("Fechar",null).create();
-                if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                dialog.show();
+                showDialog(dialog);
             });
         });
     }
     private void acceptInvite() {
-        LinearLayout fields = new LinearLayout(this); fields.setPadding(dp(20), 0, dp(20), 0); fields.setOrientation(LinearLayout.VERTICAL);
-        final EditText alias = input("Apelido para este contato");
-        final EditText invitation = input("Cole o convite recebido"); fields.addView(alias); fields.addView(invitation);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Aceitar convite").setView(fields)
+        LinearLayout fields = new LinearLayout(this);
+        final EditText invitation = inviteField(fields, "Convite", "Cole o convite recebido");
+        final EditText nickname = inviteField(fields, "Apelido", "Como você aparecerá para o contato");
+        CheckBox anonymous = anonymousNickname(fields, nickname);
+        CardDialog dialog = new CardBuilder().setTitle("Aceitar convite")
+            .setMessage("O nome do chat vem do apelido informado no convite.").setView(scrollInviteFields(fields))
             .setNegativeButton("Cancelar", null).setPositiveButton("Aceitar", null).create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String name = alias.getText().toString().trim(), code = invitation.getText().toString().trim();
-            if (name.isEmpty() || code.isEmpty()) { alert("Dados incompletos", "Informe um apelido e o convite recebido."); return; }
+        dialog.setOnShowListener(ignored -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String code = invitation.getText().toString().trim();
             if (!InviteInput.looksComplete(code)) { alert("Convite incompleto ou inválido", "Confira se você copiou o convite inteiro e tente novamente."); return; }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
-            JSONObject request = args("alias", name); try { request.put("invite", code); } catch (Exception ignoredException) { }
+            JSONObject request = args("invite", code);
+            if (!addNickname(request, nickname, anonymous)) return;
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(false);
             call(code.startsWith("privmsg2:") ? "accept_invite_v2" : "accept_invite", request, result -> {
-                if (result == null) { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true); return; }
+                if (result == null) { dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(true); return; }
                 dialog.dismiss();
                 String id = result.optString("relation", ""); if (id.isEmpty()) loadHome(); else openConversation(id);
             }, false);
         }));
-        dialog.show();
+        showDialog(dialog);
     }
     private void openConversation(String id) {
         conversation = id;
+        inviteUsedNoticeShown = false;
         currentConversation = null;
-        renderedMessagesDigest = null;
-        renderedAlias = null;
-        renderedItemDigests = null;
-        replyingTo = null;
-        scrollToLatest = true;
-        frame("Conversa", "Aguardando conexão");
-        stateLabel = text("Pendente de verificação", 15, MUTED, false); root.addView(stateLabel);
-        verifyButton = button("Comparar fingerprints", this::verifyConversation);
-        verifyButton.setEnabled(false);
-        messages = new LinearLayout(this); messages.setOrientation(LinearLayout.VERTICAL); root.addView(messages);
-        replyPreview = new LinearLayout(this); replyPreview.setOrientation(LinearLayout.VERTICAL);
+        renderedMessagesDigest = null; renderedAlias = null; renderedItemDigests = null;
+        displayedMessageIds = null;
+        replyingTo = null; scrollToLatest = true;
+        LinearLayout screen = screen();
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL); top.setBackgroundColor(BAR);
+        top.addView(action("←", () -> { conversation = null; loadHome(); }), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        conversationAvatar = avatar("?", 40);
+        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(40), dp(40));
+        avatarParams.setMargins(0, 0, dp(12), 0); top.addView(conversationAvatar, avatarParams);
+        LinearLayout headings = new LinearLayout(this); headings.setOrientation(LinearLayout.VERTICAL);
+        conversationTitle = text("Conversa", 18, FG, true); stateLabel = text("Pendente de verificação", 13, MUTED, false);
+        headings.addView(conversationTitle); headings.addView(stateLabel);
+        top.addView(headings, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView more = action("⋮", () -> {}); more.setContentDescription("Opções da conversa");
+        more.setOnClickListener(v -> popup(more, new String[]{"Atualizar", "Bloquear contato", "Encerrar relação"},
+            new Runnable[]{this::refreshConversation, () -> confirmRelationAction("Bloquear contato?", "Mensagens desta relação deixarão de ser aceitas.", "block"),
+                () -> confirmRelationAction("Encerrar relação?", "A relação será removida deste aparelho. Para voltar a conversar, crie outro convite e compare as novas chaves.", "end")}, 1, false));
+        top.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48))); screen.addView(top, new LinearLayout.LayoutParams(-1, dp(60)));
+        LinearLayout verification = new LinearLayout(this); verification.setGravity(Gravity.CENTER_VERTICAL);
+        verification.setPadding(dp(14), dp(8), dp(10), dp(8)); verification.setBackground(cardBackground(dp(18)));
+        verification.addView(text("Verificação do contato", 14, FG, true), new LinearLayout.LayoutParams(0, -2, 1));
+        verifyButton = cardButton("Verificar", true, false); verifyButton.setContentDescription("Comparar fingerprints");
+        verifyButton.setOnClickListener(v -> verifyConversation()); verifyButton.setEnabled(false);
+        verification.addView(verifyButton); LinearLayout.LayoutParams verifyParams = new LinearLayout.LayoutParams(-1, -2); verifyParams.setMargins(dp(12), dp(8), dp(12), dp(8)); screen.addView(verification, verifyParams);
+        pageScroll = new ScrollView(this); pageScroll.setFillViewport(true);
+        pageScroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF120E1A, BG, 0xFF0A1410}));
+        messages = new LinearLayout(this); messages.setOrientation(LinearLayout.VERTICAL); messages.setPadding(dp(8), dp(8), dp(8), dp(8)); pageScroll.addView(messages);
+        screen.addView(pageScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        replyPreview = new LinearLayout(this); replyPreview.setOrientation(LinearLayout.VERTICAL); replyPreview.setBackgroundColor(BAR);
         replyDescription = text("", 14, MUTED, false); replyPreview.addView(replyDescription);
-        Button cancelReply = new Button(this); cancelReply.setText("Cancelar resposta"); cancelReply.setAllCaps(false);
-        cancelReply.setOnClickListener(v -> clearReply()); replyPreview.addView(cancelReply);
-        replyPreview.setVisibility(View.GONE); root.addView(replyPreview);
-        composer = input("Escreva uma mensagem"); composer.setSingleLine(false);
+        Button cancelReply = new Button(this); cancelReply.setText("Cancelar resposta"); cancelReply.setAllCaps(false); cancelReply.setOnClickListener(v -> clearReply()); replyPreview.addView(cancelReply);
+        replyPreview.setVisibility(View.GONE); screen.addView(replyPreview);
+        LinearLayout bar = new LinearLayout(this); bar.setOrientation(LinearLayout.HORIZONTAL); bar.setGravity(Gravity.BOTTOM);
+        bar.setBackgroundColor(BAR); bar.setPadding(dp(8), dp(6), dp(8), dp(6));
+        attachButton = new Button(this); attachButton.setText("＋"); attachButton.setContentDescription("Enviar arquivo, áudio ou vídeo");
+        attachButton.setTextColor(FG); attachButton.setBackground(ripple(oval(SURFACE), oval(Color.WHITE)));
+        attachButton.setOnClickListener(v -> pickAttachment()); attachButton.setEnabled(false);
+        bar.addView(attachButton, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        composer = input("Escreva uma mensagem"); composer.setSingleLine(false); composer.setMaxLines(5);
         composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        root.addView(composer);
-        sendButton = button("Enviar", () -> {
+        composer.setPadding(dp(16), dp(11), dp(16), dp(11)); composer.setTextSize(16); composer.setMinHeight(dp(40));
+        bar.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
+        sendButton = new Button(this); sendButton.setAllCaps(false); sendButton.setText("➤"); sendButton.setContentDescription("Enviar"); sendButton.setEnabled(false);
+        sendButton.setTextSize(18); sendButton.setMinWidth(0); sendButton.setMinimumWidth(0); sendButton.setPadding(dp(2), 0, 0, 0);
+        sendButton.setTextColor(BG); sendButton.setBackground(ripple(oval(GREEN), oval(Color.WHITE)));
+        sendButton.setOnClickListener(v -> {
             String text = composer.getText().toString(); if (text.isEmpty()) return;
-            JSONObject request = args("relation", conversation); try { request.put("text", text); } catch (Exception ignored) { }
+            JSONObject request = args("relation", conversation); try { request.put("text", text); } catch (Exception ignored) { return; }
             String replyAtSend = replyingTo;
             try { if (replyAtSend != null) request.put("reply_to", replyAtSend); } catch (Exception ignored) { return; }
             String idAtSend = conversation;
@@ -339,20 +694,14 @@ public final class MainActivity extends Activity {
                 }
             }, false);
         });
-        sendButton.setEnabled(false);
-        attachButton = button("Enviar arquivo, áudio ou vídeo", this::pickAttachment);
-        attachButton.setEnabled(false);
-        button("Atualizar", this::refreshConversation);
-        button("Bloquear contato", () -> confirmRelationAction("Bloquear contato?", "Mensagens desta relação deixarão de ser aceitas.", "block"));
-        button("Encerrar relação", () -> confirmRelationAction("Encerrar relação?", "A relação será removida deste aparelho. Para voltar a conversar, crie outro convite e compare as novas chaves.", "end"));
-        button("Voltar", () -> { conversation = null; loadHome(); });
+        LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(dp(40), dp(40)); sendParams.setMargins(dp(6), 0, 0, 0); bar.addView(sendButton, sendParams); screen.addView(bar);
         refreshConversation();
     }
     private void confirmRelationAction(String title, String detail, String action) {
         final String id = conversation;
-        new AlertDialog.Builder(this).setTitle(title).setMessage(detail).setNegativeButton("Cancelar", null).setPositiveButton("Confirmar", (d, w) -> {
+        showDialog(new CardBuilder().setTitle(title).setMessage(detail).setDanger().setNegativeButton("Cancelar", null).setPositiveButton("Confirmar", (d, w) -> {
             call(action, args("relation", id), result -> { if (result != null) { conversation = null; loadHome(); } }, false);
-        }).show();
+        }).create());
     }
     private void refreshConversation() {
         final String id = conversation; if (id == null) return;
@@ -374,14 +723,14 @@ public final class MainActivity extends Activity {
     }
     private void pickAttachment() {
         if (conversation == null) return;
-        new AlertDialog.Builder(this).setTitle("Enviar arquivo")
+        showDialog(new CardBuilder().setTitle("Enviar arquivo")
             .setMessage("Escolha um arquivo, áudio ou vídeo de até 50 MiB. Para enviar e receber arquivos, as duas pessoas precisam usar a versão atualizada do Privmsg. A transferência pelo Tor pode demorar e exige os dois aplicativos conectados.")
             .setNegativeButton("Cancelar", null).setPositiveButton("Escolher", (d, w) -> {
                 pendingRelation = conversation; pendingAttachment = null;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
                 try { startActivityForResult(pick, PICK_ATTACHMENT); }
                 catch (RuntimeException e) { alert("Seletor indisponível", "Não foi possível escolher um arquivo neste aparelho."); }
-            }).show();
+            }).create());
     }
     private void saveAttachment(String id, String name, String mime) {
         if (conversation == null) return;
@@ -394,13 +743,13 @@ public final class MainActivity extends Activity {
     private void deleteAttachment(String id, boolean pending) {
         final String relation = conversation;
         if (relation == null) return;
-        new AlertDialog.Builder(this).setTitle(pending ? "Cancelar envio do arquivo?" : "Excluir arquivo deste aparelho?")
+        showDialog(new CardBuilder().setTitle(pending ? "Cancelar envio do arquivo?" : "Excluir arquivo deste aparelho?").setDanger()
             .setMessage(pending ? "O arquivo será removido da fila e deste aplicativo. Se a transferência já estiver em andamento, o contato ainda poderá recebê-lo." : "A cópia guardada neste aparelho será removida para liberar espaço. Isso não apaga a cópia do contato nem arquivos que você salvou fora do Privmsg.")
             .setNegativeButton("Voltar", null).setPositiveButton(pending ? "Cancelar envio" : "Excluir", (d, w) -> {
                 JSONObject input = args("relation", relation);
                 try { input.put("id", id); } catch (Exception ignored) { return; }
                 call("delete_attachment", input, value -> { if (value != null && relation.equals(conversation)) refreshConversation(); }, false);
-            }).show();
+            }).create());
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
@@ -435,14 +784,14 @@ public final class MainActivity extends Activity {
         });
     }
     private void requestBackgroundConnection() {
-        new AlertDialog.Builder(this).setTitle("Conexão em segundo plano")
+        showDialog(new CardBuilder().setTitle("Conexão em segundo plano")
             .setMessage("O Privmsg manterá uma notificação persistente para tentar receber mensagens enquanto o aplicativo estiver em segundo plano. Isso consome bateria; o Tor e o sistema podem interromper a conexão.")
             .setNegativeButton("Cancelar", null).setPositiveButton("Ativar", (d, w) -> {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     enableAfterPermission = true;
                     requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION);
                 } else startBackgroundConnection();
-            }).show();
+            }).create());
     }
     private void startBackgroundConnection() {
         try { ConnectionService.enable(this); loadHome(); }
@@ -455,20 +804,31 @@ public final class MainActivity extends Activity {
         enableAfterPermission = false;
         if (enable && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startBackgroundConnection();
         else if (enable) alert("Notificações desativadas", "Para ativar a conexão em segundo plano, permita as notificações nas configurações do aplicativo.");
-        else if (conversation == null) loadHome();
+        else if (results.length == 0 || results[0] != PackageManager.PERMISSION_GRANTED) {
+            showDialog(new CardBuilder().setTitle("Notificações desativadas")
+                .setMessage("Para receber avisos de mensagens, permita as notificações do PRIVMSG nas configurações do Android.")
+                .setNegativeButton("Agora não", null).setPositiveButton("Abrir configurações", (dialog, which) -> openNotificationSettings()).create());
+        } else if (conversation == null) loadHome();
+    }
+    private void openNotificationSettings() {
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        boolean appEnabled = manager != null && manager.areNotificationsEnabled();
+        MessageNotifications.ensureChannel(this);
+        Intent settings = new Intent(appEnabled ? Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS : Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+        settings.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        if (appEnabled) settings.putExtra(Settings.EXTRA_CHANNEL_ID, MessageNotifications.CHANNEL);
+        startActivity(settings);
     }
     private void requestNotifications() {
-        new AlertDialog.Builder(this).setTitle("Notificações de mensagens")
-            .setMessage("O aviso mostra apenas que chegou uma mensagem, sem nome nem conteúdo. O recebimento depende de o aplicativo estar ativo e conectado ao Tor.")
+        showDialog(new CardBuilder().setTitle("Notificações de mensagens")
+            .setMessage("O aviso mostra apenas que chegou uma mensagem, sem nome nem conteúdo. Nas configurações do Android, ative o canal Mensagens e os avisos em pop-up. Para receber com o aplicativo em segundo plano, ative também a conexão em segundo plano no menu do PRIVMSG.")
             .setNegativeButton("Agora não", null).setPositiveButton("Continuar", (d, w) -> {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION);
                 } else {
-                    Intent settings = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
-                    settings.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
-                    startActivity(settings);
+                    openNotificationSettings();
                 }
-            }).show();
+            }).create());
     }
     private GradientDrawable bubble(boolean sent) {
         GradientDrawable background = new GradientDrawable();
@@ -506,7 +866,7 @@ public final class MainActivity extends Activity {
         replyDescription.setText("Respondendo a " + replySummary(currentConversation.optJSONArray("messages"), id, currentConversation.optString("alias", "Contato")));
         replyPreview.setVisibility(View.VISIBLE);
         composer.requestFocus();
-        pageScroll.post(() -> { if (conversation != null) pageScroll.scrollTo(0, Math.max(0, composer.getBottom() + dp(64) - pageScroll.getHeight())); });
+        pageScroll.post(() -> { if (conversation != null) pageScroll.fullScroll(View.FOCUS_DOWN); });
     }
     private void enableSwipeReply(View card, JSONObject item) {
         card.setOnTouchListener(new View.OnTouchListener() {
@@ -536,22 +896,39 @@ public final class MainActivity extends Activity {
         currentConversation = value;
         boolean confirmed = value.optBoolean("local_verified", false) && value.optBoolean("peer_verified", false);
         String state = value.optString("state", "pending");
-        if (state.equals("key_changed") || state.equals("blocked") || state.equals("pending") || state.equals("identity_unavailable") || state.equals("invite_expired")) confirmed = false;
-        stateLabel.setText(state.equals("key_changed")
+        if (state.equals("invite_used") && !inviteUsedNoticeShown) {
+            inviteUsedNoticeShown = true;
+            alert("Convite já utilizado", "Este convite já foi utilizado. Encerre esta conversa e peça um novo convite.");
+        }
+        if (state.equals("key_changed") || state.equals("blocked") || state.equals("pending") || state.equals("awaiting_join") || state.equals("identity_unavailable") || state.equals("invite_expired") || state.equals("invite_used")) confirmed = false;
+        String stateText = state.equals("key_changed")
                 ? "Chave alterada. Encerre a relação e crie um novo convite para comparar as novas fingerprints."
                 : state.equals("identity_unavailable")
                 ? "Identidade onion indisponível. Reinicie o aplicativo; se persistir, encerre a relação e crie outro convite."
-                : displayState(state));
+                : displayState(state);
+        String alias = value.optString("alias", "Contato");
+        String peerName = value.optString("peer_nickname", "");
+        conversationTitle.setText(alias);
+        TextView currentAvatar = avatar(alias, 40);
+        conversationAvatar.setText(currentAvatar.getText()); conversationAvatar.setBackground(currentAvatar.getBackground());
+        stateLabel.setText(peerName.isEmpty() || peerName.equals(alias) ? stateText : stateText + "\nApelido do contato: " + peerName);
         sendButton.setEnabled(confirmed);
         attachButton.setEnabled(confirmed);
-        verifyButton.setEnabled(!state.equals("blocked") && !state.equals("key_changed") && !state.equals("identity_unavailable") && !state.equals("invite_expired") && !value.optBoolean("local_verified", false));
+        verifyButton.setEnabled(!state.equals("blocked") && !state.equals("key_changed") && !state.equals("awaiting_join") && !state.equals("identity_unavailable") && !state.equals("invite_expired") && !state.equals("invite_used") && !value.optBoolean("local_verified", false));
         final ScrollView scroll = pageScroll;
-        // Preserve a reader's position during polling. Entering a chat and
-        // sending a message explicitly request a scroll after layout.
-        final boolean shouldScroll = scrollToLatest;
-        scrollToLatest = false;
         JSONArray list = value.optJSONArray("messages");
-        String alias = value.optString("alias", "Contato");
+        boolean shouldScroll = scrollToLatest;
+        scrollToLatest = false;
+        java.util.Set<String> nextMessageIds = new java.util.HashSet<>();
+        if (list != null) for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item == null) continue;
+            String id = item.optString("id", "");
+            if (id.isEmpty()) continue;
+            nextMessageIds.add(id);
+            if (displayedMessageIds != null && !displayedMessageIds.contains(id)) shouldScroll = true;
+        }
+        displayedMessageIds = nextMessageIds;
         byte[] digest = null;
         try {
             String serialized = list == null ? "[]" : list.toString();
@@ -632,7 +1009,7 @@ public final class MainActivity extends Activity {
             final String id = conversation;
             scroll.post(() -> {
                 if (id != null && id.equals(conversation) && pageScroll == scroll)
-                    scroll.scrollTo(0, Math.max(0, composer.getBottom() + dp(64) - scroll.getHeight()));
+                    scroll.fullScroll(View.FOCUS_DOWN);
             });
         }
     }
@@ -669,27 +1046,38 @@ public final class MainActivity extends Activity {
         }
         return oldCount;
     }
+    private View fingerprintBlock(String label, String value) {
+        LinearLayout block = new LinearLayout(this); block.setOrientation(LinearLayout.VERTICAL); block.setPadding(dp(14), dp(12), dp(14), dp(12));
+        block.setBackground(cardBackground(dp(14))); block.addView(text(label, 12, MUTED, false));
+        TextView fingerprint = text(value, 14, FG, false); fingerprint.setTypeface(Typeface.MONOSPACE); fingerprint.setTextIsSelectable(true); fingerprint.setPadding(0, dp(6), 0, 0); block.addView(fingerprint);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.setMargins(0, dp(8), 0, 0); block.setLayoutParams(params);
+        return block;
+    }
     private void verifyConversation() {
         final JSONObject c = currentConversation; final String id = conversation;
         if (c == null || id == null) return;
         String local = c.optString("local_fingerprint", ""), peer = c.optString("peer_fingerprint", "");
         if (local.isEmpty() || peer.isEmpty()) { alert("Verificação indisponível", "Aguarde a identidade do contato chegar para comparar as fingerprints."); return; }
-        new AlertDialog.Builder(this).setTitle("Compare as duas fingerprints")
-            .setMessage("Por um canal independente ou pessoalmente, confirme que estes valores são iguais nos dois aparelhos.\n\nSua fingerprint:\n" + local + "\n\nFingerprint do contato:\n" + peer + "\n\nA conversa só será liberada após a confirmação dos dois lados.")
+        LinearLayout fingerprints = new LinearLayout(this); fingerprints.setOrientation(LinearLayout.VERTICAL);
+        fingerprints.addView(fingerprintBlock("Sua fingerprint:", local)); fingerprints.addView(fingerprintBlock("Fingerprint do contato:", peer));
+        showDialog(new CardBuilder().setTitle("Compare as duas fingerprints")
+            .setMessage("Por um canal independente ou pessoalmente, confirme que estes valores são iguais nos dois aparelhos. A conversa só será liberada após a confirmação dos dois lados.").setView(fingerprints)
             .setNegativeButton("Ainda não conferi", null).setPositiveButton("Comparei as duas", (d, w) ->
-                call("confirm_fingerprints", args("relation", id), result -> { if (result != null && id.equals(conversation)) refreshConversation(); }, false)).show();
+                call("confirm_fingerprints", args("relation", id), result -> { if (result != null && id.equals(conversation)) refreshConversation(); }, false)).create());
     }
     private String displayState(String state) {
         switch (state) {
             case "connected": return "Conectado";
-            case "verified": return "Aguardando conexão";
+            case "verified": return "Contato verificado";
             case "waiting": case "queued": return "Aguardando conexão";
             case "delivered": return "Entregue";
             case "expired": return "Prazo de entrega expirado";
             case "invite_expired": return "Convite expirado. Encerre a relação e peça outro convite.";
+            case "invite_used": return "Este convite já foi utilizado. Encerre esta conversa e peça um novo convite.";
             case "key_changed": return "Chave alterada";
             case "identity_unavailable": return "Identidade onion indisponível";
             case "blocked": return "Bloqueado";
+            case "awaiting_join": return "Aguardando confirmação do convite. Verifique se os dois aparelhos estão conectados ao Tor.";
             case "awaiting_peer": return "Aguardando confirmação do contato";
             default: return "Pendente de verificação";
         }

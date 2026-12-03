@@ -246,7 +246,11 @@ public final class OpenPgp {
     }
     public byte[] verifySigned(byte[] signed, String sender) throws IOException {
         usable(sender); if (signed == null || signed.length == 0 || signed.length > MAX_CIPHER) throw failure();
-        GpgEngine.Result r = run(signed, MAX_KEY, "--decrypt");
+        GpgEngine.Result r = engine.run(Arrays.asList("--decrypt"), signed, MAX_KEY);
+        if (r.exitCode != 0) {
+            if (rejectedInput(r)) throw new AuthenticationFailure();
+            throw failure();
+        }
         validateSignature(r, sender, false);
         return r.stdout;
     }
@@ -256,14 +260,14 @@ public final class OpenPgp {
         for (String line : r.status.split("\\n")) {
             if (!line.startsWith("[GNUPG:] ")) continue;
             String[] fields = line.substring(9).split(" +");
-            if (fields.length == 0 || bad.contains(fields[0])) throw failure();
+            if (fields.length == 0 || bad.contains(fields[0])) throw new AuthenticationFailure();
             if (fields[0].equals("DECRYPTION_OKAY")) decrypted = true;
             if (fields[0].equals("VALIDSIG")) {
                 signatures++;
-                if (fields.length < 11 || !sender.equals(fields[10])) throw failure();
+                if (fields.length < 11 || !sender.equals(fields[10])) throw new AuthenticationFailure();
             }
         }
-        if (signatures != 1 || (encrypted && !decrypted)) throw failure();
+        if (signatures != 1 || (encrypted && !decrypted)) throw new AuthenticationFailure();
     }
     public byte[] seal(JSONObject payload, String sender, String recipient) throws IOException {
         int version=payload == null ? 0 : payload.optInt("v",0);
@@ -318,6 +322,43 @@ public final class OpenPgp {
             return validateOpened(result,peer,local,conversation,java.util.Collections.singleton("join"),expectedVersion);
         } finally {
             try { if(dir!=null) deleteJoinDirectory(dir); }
+            finally { JOIN_TEMP_LOCK.readLock().unlock(); }
+        }
+    }
+    /** Sign and encrypt a join rejection without importing the candidate's key
+     * into the relationship keyring. The temporary keybox contains public keys
+     * only; GnuPG accesses the existing secret key through its normal agent. */
+    byte[] sealUnpinnedJoinReply(JSONObject payload, String local, String peer, byte[] peerKey,
+                                  File privateDirectory) throws IOException {
+        if (privateDirectory == null || payload == null) throw failure();
+        int version = payload.optInt("v", 0);
+        validate(payload, local, peer, payload.optString("conversation", null),
+                java.util.Collections.singleton("join_rejected"), version);
+        byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
+        if (data.length > 16384 || !fingerprint(peer).equals(inspectPublic(peerKey))) throw failure();
+        usableFresh(local);
+        byte[] ownPublic = exportPublic(local);
+        JOIN_TEMP_LOCK.readLock().lock();
+        java.nio.file.Path dir = null;
+        try {
+            dir = java.nio.file.Files.createTempDirectory(privateDirectory.toPath(), "join-keybox-");
+            List<String> options = Arrays.asList("--no-default-keyring", "--keyring",
+                    dir.resolve("public.kbx").toAbsolutePath().toString(), "--trustdb-name",
+                    dir.resolve("trustdb.gpg").toAbsolutePath().toString());
+            List<String> command = new ArrayList<>(options);
+            command.add("--import");
+            if (engine.run(command, ownPublic, 65536).exitCode != 0 || engine.run(command, peerKey, 65536).exitCode != 0)
+                throw failure();
+            command = new ArrayList<>(options);
+            command.addAll(Arrays.asList("--trust-model", "always", "--local-user", local,
+                    "--recipient", peer, "--sign", "--encrypt"));
+            byte[] secret = passphrase;
+            GpgEngine.Result result = secret == null ? engine.run(command, data, MAX_CIPHER)
+                    : engine.runWithPassphrase(command, data, MAX_CIPHER, secret);
+            if (result.exitCode != 0 || result.stdout.length == 0) throw failure();
+            return result.stdout;
+        } finally {
+            try { if (dir != null) deleteJoinDirectory(dir); }
             finally { JOIN_TEMP_LOCK.readLock().unlock(); }
         }
     }

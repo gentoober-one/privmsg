@@ -124,8 +124,9 @@ class Test:
 
     @staticmethod
     def find(nodes, text=None, hint=None, klass=None, enabled=None):
+        texts = (text,) if isinstance(text, str) else text
         for node in nodes:
-            if text is not None and node.get('text', '').casefold() != text.casefold():
+            if texts is not None and not any(node.get('text', '').casefold() == value.casefold() for value in texts):
                 continue
             if hint is not None and node.get('text', '').casefold() != hint.casefold() and node.get('hint', '').casefold() != hint.casefold():
                 continue
@@ -203,7 +204,7 @@ class Test:
             time.sleep(2)
         raise Failure('abra o Privmsg e mantenha a tela desbloqueada')
 
-    def prepare_peer(self):
+    def prepare_peer(self, nickname=HOST_ALIAS):
         self.peer = subprocess.Popen([str(ROOT / 'tests/device_peer/run.sh')], cwd=ROOT,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, text=True, bufsize=1)
@@ -212,7 +213,7 @@ class Test:
             self.peer_name = 'linux' + str(attempt)
             try:
                 self.call('create_profile')
-                invite = self.call('create_invite', alias=HOST_ALIAS)['invite']
+                invite = self.call('create_invite', alias=DEVICE_ALIAS, nickname=nickname)['invite']
                 break
             except Failure:
                 if attempt == 3:
@@ -274,7 +275,7 @@ class Test:
             invite, relation = self.prepare_peer()
         self.phase = 'aceitação de convite sintético'
         self.tap(self.wait_node(text='Aceitar convite'))
-        self.tap(self.wait_node(hint='Apelido para este contato'))
+        self.tap(self.wait_node(hint='Como você aparecerá para o contato'))
         self.enter(DEVICE_ALIAS)
         self.tap(self.wait_node(hint='Cole o convite recebido'))
         self.enter(invite)
@@ -337,7 +338,8 @@ class Test:
         # Stop only the test app; do not clear app data or touch other packages.
         self.device('shell', 'am', 'force-stop', PACKAGE)
         self.launch()
-        self.tap(self.wait_node(text=DEVICE_ALIAS + '  ·  Aguardando conexão', timeout=180))
+        self.tap(self.wait_node(text=(HOST_ALIAS + '  ·  Contato verificado',
+                                      HOST_ALIAS + '  ·  Aguardando conexão'), timeout=180))
         self.wait_peer(relation, lambda v: any(m.get('direction') == 'out' and m.get('text') == HOST_TEXT and m.get('delivery') == 'delivered' for m in v.get('messages', [])), timeout=300)
         nodes = self.nodes()
         count = sum(HOST_TEXT in n.get('text', '') for n in nodes)
