@@ -58,3 +58,18 @@ python3 tests/instrumentation/galaxy_multi_arti.py --adb "$PWD/tools/adb-windows
 O teste cria dois convites novos, confirma as fingerprints de cada relação e verifica por booleano na sonda que os onions ativos são distintos. Troca mensagens e recibos autenticados nos dois sentidos com cada contato, confere a separação dos históricos e repete após reiniciar a sonda. Os contatos e mensagens são sintéticos; o script preserva o pacote principal e remove somente o aplicativo de instrumentação que instalou.
 
 Em uma execução no S20 FE, o primeiro contato trocou mensagens nos dois sentidos, mas o segundo convite foi recusado pelo GnuPG do peer Linux, que considerou inválida a chave recém-criada. O relógio Android estava cerca de quatro segundos adiantado; um teste GnuPG separado reproduziu validade `i` para chave sintética com data futura. A sonda passou a esperar o relógio do peer alcançar o timestamp antes de aceitar o convite, sem relaxar a validação. A repetição foi interrompida antes de verificar o segundo contato para liberar o aparelho; portanto essa hipótese e a conversa completa com dois contatos continuam sem confirmação final.
+
+## Autorização de cliente v2 e convivência com v1
+
+`galaxy_auth_v2.py` compila e instala somente o pacote isolado da sonda. O ensaio estabelece uma relação por convite v2 Android → Linux e outra Linux → Android, confirma as duas fingerprints, transmite mensagens e verifica os recibos. Um terceiro processo C Tor, iniciado em tmpfs com perfis sintéticos, tenta acessar o onion sem credencial e com uma chave errada. O ensaio perde deliberadamente um recibo, reinicia somente a sonda e confirma reenvio sem duplicata; também cria um contato v1 simultâneo e volta a enviar pela primeira relação v2. Não imprime convites, credenciais, mensagens nem onions.
+
+Exige C Tor no Linux, Python com `cryptography`, ADB e um Arti ARM64 compilado com `restricted-discovery`, além do helper ARM64 correspondente. Por exemplo:
+
+```sh
+PRIVMSG_ARTI_ANDROID_BIN=/caminho/para/arti-arm64 \
+PRIVMSG_ONION_AUTH_BIN=/caminho/para/helper-arm64 \
+./tests/instrumentation/build.sh
+python3 tests/instrumentation/galaxy_auth_v2.py --adb "$PWD/tools/adb-windows" --serial SERIAL_DO_APARELHO --execute
+```
+
+Em 3 de dezembro de 2026, o ensaio completo passou no Galaxy S20 FE com Arti 2.9 e GnuPG nativos, em comunicação com C Tor real no Linux. A sonda e suas relações sintéticas foram removidas. Esse resultado não comprova resistência a um convite vazado nem revogação imediata da credencial Tor; não mede correlação de tráfego ou proteção contra dispositivo comprometido. A sonda de interface separada `tests/device_invite_ui` verificou a opção experimental e o reconhecimento dos prefixos v1/v2.

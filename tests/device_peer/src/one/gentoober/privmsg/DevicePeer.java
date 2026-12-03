@@ -59,8 +59,23 @@ public final class DevicePeer {
                         continue;
                     }
                     if (!name.matches("[a-z0-9]{1,16}")) throw new IllegalArgumentException();
-                    if (!(action.equals("status") || action.equals("create_profile") || action.equals("create_invite") ||
-                            action.equals("accept_invite") || action.equals("get_conversation") || action.equals("confirm_fingerprints") ||
+                    if (action.equals("synthetic_auth_target")) {
+                        AndroidBackend synthetic=peers.get(name);
+                        String id=req.getJSONObject("args").getString("relation");
+                        if(synthetic==null || !id.matches("[a-f0-9]{64}")) throw new IllegalArgumentException();
+                        String onion;
+                        synchronized(synthetic) {
+                            java.lang.reflect.Field field=AndroidBackend.class.getDeclaredField("state"); field.setAccessible(true);
+                            JSONObject contact=((JSONObject)field.get(synthetic)).getJSONObject("contacts").getJSONObject(id);
+                            if(contact.optInt("protocol_v")!=2) throw new IllegalArgumentException();
+                            onion=contact.getString("peer_onion");
+                        }
+                        if(!onion.matches("[a-z2-7]{55}d\\.onion")) throw new IllegalArgumentException();
+                        System.out.println(new JSONObject().put("ok",true).put("onion",onion).toString()); System.out.flush();
+                        continue;
+                    }
+                    if (!(action.equals("status") || action.equals("create_profile") || action.equals("create_invite") || action.equals("create_invite_v2") ||
+                            action.equals("accept_invite") || action.equals("accept_invite_v2") || action.equals("get_conversation") || action.equals("confirm_fingerprints") ||
                             action.equals("send_message") || action.equals("send_attachment") || action.equals("save_attachment") || action.equals("delete_attachment") || action.equals("block") || action.equals("end"))) throw new IllegalArgumentException();
                     AndroidBackend peer = peers.get(name);
                     if (peer == null) {

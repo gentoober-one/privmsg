@@ -1,4 +1,12 @@
-# Estado do desenvolvimento — 2 de dezembro de 2026
+# Estado do desenvolvimento — 3 de dezembro de 2026
+
+As etapas de proteção da entrada, backups, limitação de histórico, concorrência, armazenamento e interface foram implementadas e testadas. Uma atualização baseada no commit `9402990` foi instalada sobre a versão existente no S20 FE com a mesma assinatura. A migração de estado e anexos foi exercitada com dados sintéticos e falha simulada; depois da migração, uma versão antiga do APK não consegue ler os arquivos convertidos. O backup do projeto não contém as chaves nem os dados privados do Android Keystore.
+
+O protocolo v2 de acesso restrito é uma opção experimental e preserva as relações v1 existentes. Sondas isoladas no S20 FE e no Linux trocaram mensagens nas duas direções, simularam perda de recibo e reinício, e verificaram a coexistência de v1 e v2. Clientes sem credencial ou com chave incorreta foram recusados. Os convites dos protótipos Android e Python ainda não foram comprovados como interoperáveis entre si. A credencial do convite permanece autorizada após seu uso; o Arti CLI precisa de um arquivo operacional privado enquanto a utiliza. Veja [as limitações](defesas-onion-arti.md).
+
+O S20 FE executa Android 13. StrongBox e o bloqueio da chave em Android 15 ou superior não foram validados em hardware compatível. As chaves privadas GnuPG ainda não têm senha; a proteção por FIFO foi demonstrada em sonda isolada, mas não integrada ao aplicativo. A conexão entre dois aparelhos Android, a correspondência dos binários GnuPG ao código-fonte e a distribuição de produção permanecem pendentes.
+
+## Histórico de 2 de dezembro de 2026
 
 A integração Android experimental usa Arti 2.9.0 e foi instalada como versão `0.7.1-experimental` no Galaxy S20 FE de desenvolvimento. Os testes foram pausados a pedido do usuário; não há teste em andamento. Não trate esta versão como auditada ou pronta para distribuição ampla.
 

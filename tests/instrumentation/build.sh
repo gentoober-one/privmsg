@@ -15,6 +15,9 @@ mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/lib/arm64-v8a" "$WORK/backend-src/on
 BACKEND_SOURCE=${PRIVMSG_INSTRUMENT_BACKEND_SOURCE:-"$ROOT/app/src/main/java/one/gentoober/privmsg/AndroidBackend.java"}
 cp "$BACKEND_SOURCE" "$WORK/backend-src/one/gentoober/privmsg/AndroidBackend.java"
 cp app/src/main/jniLibs/arm64-v8a/*.so "$WORK/lib/arm64-v8a/"
+AUTH=${PRIVMSG_ONION_AUTH_BIN:-"$ROOT/build/arti-android/libonion-auth.so"}
+test -f "$AUTH" || { echo 'Compile o helper X25519 antes do teste.' >&2; exit 1; }
+cp "$AUTH" "$WORK/lib/arm64-v8a/libonion-auth.so"
 ARTI=${PRIVMSG_ARTI_ANDROID_BIN:-"$ROOT/build/arti-android/libarti.so"}
 test -f "$ARTI" && test -f "$ROOT/build/arti-android/libarti-supervisor.so" || { echo 'Compile Arti e supervisor antes do teste.' >&2; exit 1; }
 cp "$ARTI" "$WORK/lib/arm64-v8a/libarti.so"

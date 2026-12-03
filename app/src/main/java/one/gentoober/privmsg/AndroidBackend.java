@@ -31,6 +31,7 @@ public final class AndroidBackend implements PrivmsgBackend {
 
     public AndroidBackend(Context c) throws Exception {
         context = c;
+        OpenPgp.cleanupJoinKeyboxes(c.getFilesDir());
         store = new SecureStore(c);
         state = store.load();
         if (!state.has("contacts")) state.put("contacts", new JSONObject());
@@ -89,8 +90,25 @@ public final class AndroidBackend implements PrivmsgBackend {
         String a = args.getString("alias").trim();
         if (a.isEmpty() || a.length() > 80) throw new Exception("apelido inválido"); return a;
     }
+    private static int protocolVersion(JSONObject c) throws Exception {
+        if (!c.has("protocol_v")) return 1;
+        if (!(c.opt("protocol_v") instanceof Integer)) throw new Exception("versão inválida");
+        int version=c.optInt("protocol_v");
+        if (version!=1 && version!=2) throw new Exception("versão inválida");
+        return version;
+    }
+    // 32 bytes encoded as unpadded Base32: the last character contains one
+    // significant bit. This rejects alternate encodings of the same key.
+    private static boolean validAuthKey(String key) {
+        return key!=null && key.matches("[A-Z2-7]{51}[AQ]");
+    }
+    private static String[] createAuthPair(Context context) throws Exception {
+        String[] pair=ArtiBackend.generateClientAuth(context);
+        if(pair==null || pair.length!=2 || !validAuthKey(pair[0]) || !validAuthKey(pair[1])) throw new Exception("autorização indisponível");
+        return pair;
+    }
     private JSONObject envelope(String id, JSONObject c, String type) throws Exception {
-        return new JSONObject().put("v",1).put("conversation",id).put("sender",c.getString("local_fpr"))
+        return new JSONObject().put("v",protocolVersion(c)).put("conversation",id).put("sender",c.getString("local_fpr"))
                 .put("recipient",c.getString("peer_fpr")).put("type",type).put("id",randomId());
     }
     private synchronized ArtiBackend activate(String id) throws Exception {
@@ -99,7 +117,17 @@ public final class AndroidBackend implements PrivmsgBackend {
             try { existing.getOnion(); return existing; }
             catch (java.io.IOException unavailable) { connections.remove(id); closeOutsideMonitor(existing::close); }
         }
-        ArtiBackend candidate = new ArtiBackend(context,id, data -> receive(id,data));
+        JSONObject c=contacts().getJSONObject(id);
+        int version=protocolVersion(c);
+        ArtiBackend candidate;
+        if(version==2) {
+            String localPublic=c.optString("local_auth_public","");
+            String peerOnion=c.optString("peer_onion","");
+            String peerPrivate=c.optString("peer_auth_private","");
+            if(!validAuthKey(localPublic) || (peerOnion.isEmpty()!=peerPrivate.isEmpty()) || (!peerPrivate.isEmpty() && !validAuthKey(peerPrivate))) throw new Exception("autorização indisponível");
+            candidate = new ArtiBackend(context,id,data -> receive(id,data),localPublic,
+                peerOnion.isEmpty() ? null : peerOnion,peerPrivate.isEmpty() ? null : peerPrivate);
+        } else candidate = new ArtiBackend(context,id, data -> receive(id,data));
         // Caller holds lifecycle, preventing block/end/another start until the
         // worker has really exited, even if the caller is interrupted.
         final Throwable[] failure = new Throwable[1];
@@ -169,7 +197,7 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     @Override public JSONObject call(String action, JSONObject args) throws Exception {
         try {
-            if ("create_invite".equals(action) || "accept_invite".equals(action) || "block".equals(action) || "end".equals(action)) {
+            if ("create_invite".equals(action) || "accept_invite".equals(action) || "create_invite_v2".equals(action) || "accept_invite_v2".equals(action) || "block".equals(action) || "end".equals(action)) {
                 synchronized (lifecycle) { synchronized (this) { return callLocked(action,args); } }
             }
             synchronized (this) { return callLocked(action,args); }
@@ -183,8 +211,11 @@ public final class AndroidBackend implements PrivmsgBackend {
         switch (action) {
             case "status": return status();
             case "create_profile": state.put("profile",true); save(); return okay();
-            case "create_invite": return createInvite(alias(args));
-            case "accept_invite": return acceptInvite(alias(args), args.getString("invite"));
+            case "create_invite": return createInvite(alias(args),1);
+            case "accept_invite": return acceptInvite(alias(args), args.getString("invite"),1);
+            // Experimental actions are deliberately not exposed in the UI.
+            case "create_invite_v2": return createInvite(alias(args),2);
+            case "accept_invite_v2": return acceptInvite(alias(args), args.getString("invite"),2);
             case "get_conversation": return conversation(args.getString("relation"));
             case "confirm_fingerprints": return confirm(args.getString("relation"));
             case "send_message": return sendMessage(args.getString("relation"), args.getString("text"), replyReference(args));
@@ -218,11 +249,15 @@ public final class AndroidBackend implements PrivmsgBackend {
         return new JSONObject().put("alias",label).put("local_verified",false).put("peer_verified",false)
             .put("blocked",false).put("key_changed",false).put("messages",new JSONArray()).put("seen",new JSONObject());
     }
-    private JSONObject createInvite(String label) throws Exception {
+    private JSONObject createInvite(String label,int version) throws Exception {
         if (!state.optBoolean("profile")) throw new Exception("perfil ausente");
         if (contacts().length() >= MAX_CONTACTS) throw new Exception("Limite de contatos atingido");
         String id=randomId(); OpenPgp g=pgp(id); String fpr=g.generate();
         JSONObject c=fresh(label).put("local_fpr",fpr).put("token",randomId()).put("invite_expires",now()+INVITE_AGE).put("invite_used",false);
+        if(version==2) {
+            String[] pair=createAuthPair(context);
+            c.put("protocol_v",2).put("local_auth_public",pair[1]).put("grant_auth_private",pair[0]);
+        }
         String token=c.getString("token"); long expires=c.getLong("invite_expires");
         initializing.add(id);
         try {
@@ -232,12 +267,14 @@ public final class AndroidBackend implements PrivmsgBackend {
             // Another callback may have failed to save and reloaded state while
             // the backend monitor was released for startup.
             c=contacts().getJSONObject(id);
-            if (!fpr.equals(c.optString("local_fpr")) || !token.equals(c.optString("token")) || c.optLong("invite_expires")!=expires || c.optBoolean("invite_used",true) || c.optBoolean("blocked")) throw new Exception("convite indisponível");
-            JSONObject body=new JSONObject().put("v",1).put("conversation",id).put("onion",connection.getOnion())
+            if (!fpr.equals(c.optString("local_fpr")) || !token.equals(c.optString("token")) || c.optLong("invite_expires")!=expires || c.optBoolean("invite_used",true) || c.optBoolean("blocked") || protocolVersion(c)!=version ||
+                (version==2 && (!validAuthKey(c.optString("local_auth_public")) || !validAuthKey(c.optString("grant_auth_private"))))) throw new Exception("convite indisponível");
+            JSONObject body=new JSONObject().put("v",version).put("conversation",id).put("onion",connection.getOnion())
                 .put("fingerprint",fpr).put("token",c.getString("token")).put("expires",c.getLong("invite_expires"));
+            if(version==2) body.put("auth_private",c.getString("grant_auth_private"));
             JSONObject wrapper=new JSONObject().put("public_key",b64(g.exportPublic(fpr))).put("signed",b64(g.sign(bytes(body),fpr)));
             schedulePump(id);
-            return okay().put("invite","privmsg1:"+b64(bytes(wrapper)));
+            return okay().put("invite","privmsg"+version+":"+b64(bytes(wrapper)));
         } catch (Exception e) {
             JSONObject current=contacts().optJSONObject(id);
             if (current != null) { current.put("blocked",true); save(); }
@@ -249,8 +286,8 @@ public final class AndroidBackend implements PrivmsgBackend {
         }
         } finally { initializing.remove(id); }
     }
-    private JSONObject acceptInvite(String label,String invite) throws Exception {
-        if (!state.optBoolean("profile") || invite == null || !invite.startsWith("privmsg1:") || invite.length()>180000) throw new Exception("convite inválido");
+    private JSONObject acceptInvite(String label,String invite,int version) throws Exception {
+        if (!state.optBoolean("profile") || invite == null || !invite.startsWith("privmsg"+version+":") || invite.length()>180000) throw new Exception("convite inválido");
         if (contacts().length() >= MAX_CONTACTS) throw new Exception("Limite de contatos atingido");
         JSONObject outer=object(un64(invite.substring(9))); byte[] pub=un64(outer.getString("public_key"));
         // The signed body is first inspected in a throwaway keyring in OpenPgp; not trusted until verified.
@@ -266,19 +303,27 @@ public final class AndroidBackend implements PrivmsgBackend {
         byte[] verified=g.verifySigned(signed,peer);
         if (!java.util.Arrays.equals(peeked, verified)) throw new Exception("convite inválido");
         JSONObject body=object(verified);
-        if (body.optInt("v")!=1 || !id.equals(body.optString("conversation")) || !peer.equals(body.optString("fingerprint")) ||
+        if (!(body.opt("v") instanceof Integer) || body.optInt("v")!=version || !id.equals(body.optString("conversation")) || !peer.equals(body.optString("fingerprint")) ||
             body.optLong("expires")<=now() || body.optLong("expires")>now()+INVITE_AGE+300 ||
-            !body.optString("token").matches("[a-f0-9]{64}") || !body.optString("onion").matches("[a-z2-7]{56}\\.onion")) throw new Exception("convite inválido");
+            !body.optString("token").matches("[a-f0-9]{64}") || !body.optString("onion").matches("[a-z2-7]{56}\\.onion") || (version==2 && !validAuthKey(body.optString("auth_private")))) throw new Exception("convite inválido");
         String local=g.generate(); c=fresh(label).put("local_fpr",local).put("peer_fpr",peer).put("peer_onion",body.getString("onion"));
+        if(version==2) {
+            String[] pair=createAuthPair(context);
+            c.put("protocol_v",2).put("local_auth_public",pair[1]).put("grant_auth_private",pair[0]).put("peer_auth_private",body.getString("auth_private"));
+        }
         initializing.add(id);
         contacts().put(id,c); save();
             ArtiBackend connection = activate(id);
             c=contacts().getJSONObject(id);
-            if (!local.equals(c.optString("local_fpr")) || !peer.equals(c.optString("peer_fpr")) || !body.getString("onion").equals(c.optString("peer_onion")) || c.optBoolean("blocked")) throw new Exception("contato indisponível");
+            if (!local.equals(c.optString("local_fpr")) || !peer.equals(c.optString("peer_fpr")) || !body.getString("onion").equals(c.optString("peer_onion")) || c.optBoolean("blocked") || protocolVersion(c)!=version ||
+                (version==2 && (!validAuthKey(c.optString("local_auth_public")) || !validAuthKey(c.optString("grant_auth_private")) || !body.getString("auth_private").equals(c.optString("peer_auth_private"))))) throw new Exception("contato indisponível");
             JSONObject join=envelope(id,c,"join").put("token",body.getString("token")).put("onion",connection.getOnion());
+            if(version==2) join.put("auth_private",c.getString("grant_auth_private"));
             byte[] cipher=g.seal(join,local,peer);
             JSONObject packet=new JSONObject().put("kind","join").put("public_key",b64(g.exportPublic(local))).put("payload",b64(cipher));
-            c.put("pending_join",b64(bytes(packet))).put("join_id",join.getString("id")); save();
+            c.put("pending_join",b64(bytes(packet))).put("join_id",join.getString("id"));
+            if(version==2) c.remove("grant_auth_private");
+            save();
             schedulePump(id); return okay().put("relation",id);
         } catch (Exception e) {
             JSONObject current=contacts().optJSONObject(id);
@@ -530,10 +575,16 @@ public final class AndroidBackend implements PrivmsgBackend {
             c=new JSONObject(c.toString());
         } }
         if (!c.has("peer_onion")) return;
+        int version=protocolVersion(c);
+        if(version==2) {
+            String key=c.optString("peer_auth_private","");
+            if(!validAuthKey(key)) throw new Exception("autorização indisponível");
+            network.setPeerAuth(c.getString("peer_onion"),key);
+        }
         OpenPgp g=pgp(id);
         if (c.has("pending_join")) {
             JSONObject response=object(network.send(c.getString("peer_onion"),un64(c.getString("pending_join"))));
-            JSONObject ack=g.open(un64(response.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,Collections.singleton("joined"));
+            JSONObject ack=g.open(un64(response.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,Collections.singleton("joined"),version);
             if (!c.getString("join_id").equals(ack.optString("reference"))) throw new Exception("resposta inválida");
             synchronized (this) {
                 JSONObject current=contact(id); if(current.optBoolean("blocked") || !c.getString("join_id").equals(current.optString("join_id"))) return;
@@ -545,7 +596,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             byte[] cipher=g.seal(confirmation,c.getString("local_fpr"),c.getString("peer_fpr"));
             JSONObject packet=new JSONObject().put("kind","message").put("payload",b64(cipher));
             JSONObject response=object(network.send(c.getString("peer_onion"),bytes(packet)));
-            JSONObject ack=g.open(un64(response.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,Collections.singleton("confirm_ack"));
+            JSONObject ack=g.open(un64(response.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,Collections.singleton("confirm_ack"),version);
             if (!confirmation.getString("id").equals(ack.optString("reference"))) throw new Exception("resposta inválida");
             synchronized (this) {
                 JSONObject current=contact(id); if(current.optBoolean("blocked")) return;
@@ -581,7 +632,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             }
             JSONObject packet=new JSONObject().put("kind","message").put("payload",m.getString("cipher"));
             JSONObject response=object(network.send(c.getString("peer_onion"),bytes(packet)));
-            JSONObject ack=g.open(un64(response.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,Collections.singleton("ack"));
+            JSONObject ack=g.open(un64(response.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,Collections.singleton("ack"),version);
             if(!m.getString("id").equals(ack.optString("reference"))) throw new Exception("recibo inválido");
             delivered.add(new DeliveryUpdate(m.getString("id"),m.getString("cipher"),"delivered"));
             if(delivered.size()>=DELIVERY_BATCH_SIZE) flushDeliveries(id,c,delivered);
@@ -652,30 +703,30 @@ public final class AndroidBackend implements PrivmsgBackend {
         synchronized void succeeded() { blocked=false; activeWindow=false; failures=0; }
     }
     private final java.util.Map<String,AuthenticationGate> authGates=new java.util.HashMap<>();
+    private static final class JoinGate { int users; }
+    private final java.util.Map<String,JoinGate> joinGates=new java.util.HashMap<>();
     private byte[] receive(String id,byte[] frame) throws Exception {
         IncomingFrame packet=parseIncomingFrame(frame);
-        // Joins mutate the relation keyring; they remain serialized until the
-        // separate invite authentication transition is implemented.
         if("join".equals(packet.kind)) return receiveJoin(id,packet);
-        final String peer,local; final OpenPgp g; final AuthenticationGate gate;
+        final String peer,local; final int version; final OpenPgp g; final AuthenticationGate gate;
         synchronized(this) {
             JSONObject c=contact(id);
             if(c.optBoolean("blocked") || c.optBoolean("key_changed") || !c.has("peer_fpr")) throw new Exception("contato indisponível");
             gate=authGates.computeIfAbsent(id, ignored -> new AuthenticationGate());
             if(!gate.allow(System.nanoTime())) throw new Exception("tentativas temporariamente limitadas");
-            peer=c.getString("peer_fpr"); local=c.getString("local_fpr"); g=pgp(id);
+            peer=c.getString("peer_fpr"); local=c.getString("local_fpr"); version=protocolVersion(c); g=pgp(id);
         }
         Set<String> types=new HashSet<>(); types.add("confirm"); types.add("text"); types.add("attachment_part");
         // Verify expensive GnuPG work outside the state monitor.  No plaintext
         // is committed until the currently pinned identity is checked again.
         final JSONObject msg;
-        try { msg=g.open(packet.payload,peer,local,id,types); }
+        try { msg=g.open(packet.payload,peer,local,id,types,version); }
         catch (OpenPgp.AuthenticationFailure invalid) { gate.failed(System.nanoTime()); throw invalid; }
         gate.succeeded();
         JSONObject reply;
         synchronized(this) {
             JSONObject c=contact(id);
-            if(c.optBoolean("blocked") || c.optBoolean("key_changed") || !peer.equals(c.optString("peer_fpr")) || !local.equals(c.optString("local_fpr"))) throw new Exception("contato indisponível");
+            if(c.optBoolean("blocked") || c.optBoolean("key_changed") || protocolVersion(c)!=version || !peer.equals(c.optString("peer_fpr")) || !local.equals(c.optString("local_fpr"))) throw new Exception("contato indisponível");
             if("confirm".equals(msg.getString("type"))) {
                 c.put("peer_verified",true); save();
                 reply=envelope(id,c,"confirm_ack").put("reference",msg.getString("id")).put("confirmed",c.optBoolean("local_verified"));
@@ -715,36 +766,83 @@ public final class AndroidBackend implements PrivmsgBackend {
         byte[] sealed=g.seal(reply,local,peer);
         synchronized(this) {
             JSONObject c=contact(id);
-            if(c.optBoolean("blocked") || c.optBoolean("key_changed") || !peer.equals(c.optString("peer_fpr")) || !local.equals(c.optString("local_fpr"))) throw new Exception("contato indisponível");
+            if(c.optBoolean("blocked") || c.optBoolean("key_changed") || protocolVersion(c)!=version || !peer.equals(c.optString("peer_fpr")) || !local.equals(c.optString("local_fpr"))) throw new Exception("contato indisponível");
             if(!"confirm".equals(msg.getString("type")) && (!c.optBoolean("local_verified") || !c.optBoolean("peer_verified"))) throw new Exception("contato não verificado");
         }
         return bytes(new JSONObject().put("payload",b64(sealed)));
     }
-    private synchronized byte[] receiveJoin(String id,IncomingFrame packet) throws Exception {
-        JSONObject c=contact(id); if(c.optBoolean("blocked")||c.optBoolean("key_changed")) throw new Exception("contato indisponível");
-        boolean used=c.optBoolean("invite_used",true);
-        if(c.optLong("invite_expires")<=now() || (!used && c.optInt("attempts")>=8) || (used && !c.has("peer_fpr"))) throw new Exception("convite indisponível");
-        OpenPgp g=pgp(id);
-        if(!used) { c.put("attempts",c.optInt("attempts")+1); save(); }
-        byte[] incomingKey=packet.publicKey;
-        String presented=g.inspectPublic(incomingKey);
-        // A different unauthenticated join is not evidence of an identity
-        // change. Never import it into the pinned contact's durable keyring.
-        if (used && !c.getString("peer_fpr").equals(presented)) throw new Exception("convite já utilizado");
-        String peer=g.importPublic(incomingKey,used ? c.getString("peer_fpr") : null);
-        JSONObject msg=g.open(packet.payload,peer,c.getString("local_fpr"),id,Collections.singleton("join"));
-        String onion=msg.optString("onion");
-        if (used) {
-            if (c.optLong("invite_expires")<=now()) throw new Exception("convite expirado");
-            if(!c.optString("accepted_join_id").equals(msg.optString("id")) || !c.optString("peer_onion").equals(onion)) throw new Exception("convite já utilizado");
-        } else {
-            if(!c.getString("token").equals(msg.optString("token")) || !onion.matches("[a-z2-7]{56}\\.onion")) throw new Exception("convite inválido");
-            c.put("peer_fpr",peer).put("peer_onion",onion).put("invite_used",true).put("accepted_join_id",msg.getString("id")).remove("token"); save();
+    private byte[] receiveJoin(String id,IncomingFrame packet) throws Exception {
+        final OpenPgp g; final JoinGate joinGate;
+        synchronized(this) {
+            JSONObject c=contact(id);
+            if(c.optBoolean("blocked") || c.optBoolean("key_changed")) throw new Exception("contato indisponível");
+            boolean alreadyUsed=c.optBoolean("invite_used",true);
+            if(c.optLong("invite_expires")<=now() || (!alreadyUsed && c.optInt("attempts")>=8) || (alreadyUsed && !c.has("peer_fpr"))) throw new Exception("convite indisponível");
+            g=pgp(id);
+            joinGate=joinGates.computeIfAbsent(id, ignored -> new JoinGate());
+            joinGate.users++;
         }
-        JSONObject ack=envelope(id,c,"joined").put("reference",msg.getString("id"));
-        syncPersistence();
-        schedulePump(id);
-        return bytes(new JSONObject().put("payload",b64(g.seal(ack,c.getString("local_fpr"),peer))));
+        try { synchronized(joinGate) {
+            // A relation's joins are serialized without holding either the
+            // global monitor or OpenPgp's lock while waiting on each other.
+            final boolean used; final int version; final String local, pinned, token; final long expiry;
+            synchronized(this) {
+                JSONObject c=contact(id);
+                if(c.optBoolean("blocked") || c.optBoolean("key_changed")) throw new Exception("contato indisponível");
+                used=c.optBoolean("invite_used",true); expiry=c.optLong("invite_expires");
+                if(expiry<=now() || (!used && c.optInt("attempts")>=8) || (used && !c.has("peer_fpr"))) throw new Exception("convite indisponível");
+                local=c.getString("local_fpr"); version=protocolVersion(c); pinned=used ? c.getString("peer_fpr") : "";
+                token=used ? "" : c.getString("token");
+                if(!used) { c.put("attempts",c.optInt("attempts")+1); save(); }
+            }
+            String peer=g.inspectPublic(packet.publicKey);
+            if(used && !pinned.equals(peer)) throw new Exception("convite já utilizado");
+            JSONObject msg=used ? g.open(packet.payload,peer,local,id,Collections.singleton("join"),version)
+                : g.openUnpinnedJoin(packet.payload,packet.publicKey,peer,local,id,context.getFilesDir(),version);
+            String onion=msg.optString("onion");
+            String peerAuth=version==2 ? msg.optString("auth_private","") : "";
+            if((version==2 && !validAuthKey(peerAuth)) || (!used && (!token.equals(msg.optString("token")) || !onion.matches("[a-z2-7]{56}\\.onion")))) throw new Exception("convite inválido");
+            synchronized(this) {
+                JSONObject c=contact(id);
+                if(c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optLong("invite_expires")<=now()
+                    || c.optLong("invite_expires")!=expiry || protocolVersion(c)!=version || !local.equals(c.optString("local_fpr"))) throw new Exception("contato indisponível");
+                if(used) {
+                    if(!c.optBoolean("invite_used",true) || !peer.equals(c.optString("peer_fpr"))
+                       || !c.optString("accepted_join_id").equals(msg.optString("id")) || !c.optString("peer_onion").equals(onion) || (version==2 && !peerAuth.equals(c.optString("peer_auth_private")))) throw new Exception("convite já utilizado");
+                } else if(c.optBoolean("invite_used",true) || !token.equals(c.optString("token"))) throw new Exception("convite já utilizado");
+            }
+            // This is done only after validating the sender, context and token.
+            // It may take several GnuPG processes, so keep the global monitor free.
+            if(!used) g.importPublic(packet.publicKey,peer);
+            JSONObject ack;
+            synchronized(this) {
+                JSONObject c=contact(id);
+                if(c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optLong("invite_expires")<=now()
+                    || c.optLong("invite_expires")!=expiry || protocolVersion(c)!=version || !local.equals(c.optString("local_fpr"))) throw new Exception("contato indisponível");
+                if(used) {
+                    if(!c.optBoolean("invite_used",true) || !peer.equals(c.optString("peer_fpr"))
+                       || !c.optString("accepted_join_id").equals(msg.optString("id")) || !c.optString("peer_onion").equals(onion) || (version==2 && !peerAuth.equals(c.optString("peer_auth_private")))) throw new Exception("convite já utilizado");
+                } else {
+                    if(c.optBoolean("invite_used",true) || !token.equals(c.optString("token"))) throw new Exception("convite já utilizado");
+                    c.put("peer_fpr",peer).put("peer_onion",onion).put("invite_used",true).put("accepted_join_id",msg.getString("id")).remove("token");
+                    if(version==2) { c.put("peer_auth_private",peerAuth); c.remove("grant_auth_private"); }
+                    save();
+                }
+                ack=envelope(id,c,"joined").put("reference",msg.getString("id"));
+                syncPersistence(); schedulePump(id);
+            }
+            byte[] sealed=g.seal(ack,local,peer);
+            synchronized(this) {
+                JSONObject c=contact(id);
+                if(c.optBoolean("blocked") || c.optBoolean("key_changed") || protocolVersion(c)!=version || !local.equals(c.optString("local_fpr"))
+                   || !peer.equals(c.optString("peer_fpr")) || !msg.getString("id").equals(c.optString("accepted_join_id"))) throw new Exception("contato indisponível");
+            }
+            return bytes(new JSONObject().put("payload",b64(sealed)));
+        } } finally {
+            synchronized(this) {
+                if (--joinGate.users == 0) joinGates.remove(id,joinGate);
+            }
+        }
     }
     private static final int ATTACHMENT_LIMIT = 50 * 1024 * 1024;
     private static final long ATTACHMENT_TOTAL = 200L * 1024 * 1024;
@@ -870,7 +968,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             byte[] cipher=g.seal(envelope,c.getString("local_fpr"),c.getString("peer_fpr"));
             JSONObject packet=new JSONObject().put("kind","message").put("payload",b64(cipher));
             JSONObject response=object(network.send(c.getString("peer_onion"),bytes(packet)));
-            JSONObject ack=g.open(un64(response.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,Collections.singleton("ack"));
+            JSONObject ack=g.open(un64(response.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,Collections.singleton("ack"),protocolVersion(c));
             if(!ids.getString(part).equals(ack.optString("reference"))) throw new Exception("recibo inválido");
             synchronized(this) {
                 JSONObject current=contact(id); if(current.optBoolean("blocked") || current.optBoolean("key_changed")) return;

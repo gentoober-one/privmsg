@@ -29,7 +29,7 @@ CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC" \
 CC_aarch64_linux_android="$CC" AR_aarch64_linux_android="$AR" \
 "$CARGO" build --manifest-path "$SRC/arti-2.9.0/Cargo.toml" --locked --release \
     --target aarch64-linux-android --no-default-features \
-    --features tokio,rustls-ring,static-sqlite,onion-service-client,onion-service-service,onion-service-cli-extra,vanguards,harden
+    --features tokio,rustls-ring,static-sqlite,onion-service-client,onion-service-service,onion-service-cli-extra,vanguards,harden,restricted-discovery
 BIN="$CACHE/target/aarch64-linux-android/release/arti"
 [ -f "$BIN" ] || { printf '%s\n' 'Executável Arti não foi produzido' >&2; exit 1; }
 "$TOOLS/llvm-readelf" -h "$BIN" | grep -q 'AArch64' || { printf '%s\n' 'Arquitetura Arti inválida' >&2; exit 1; }

@@ -34,6 +34,9 @@ public class TorBackend {
     private final Handler receiver;
     private String onion;
     public TorBackend(Context c,String relation,Handler h) {context=c;this.relation=relation;receiver=h;}
+    // Simulation only: it does not enforce onion client authorization.
+    public TorBackend(Context c,String relation,Handler h,String localPublic,String peerOnion,String peerPrivate) {this(c,relation,h);}
+    public void setPeerAuth(String onion,String privateKey) { }
     public void start() throws Exception {
         if (stallStartContext == context) {
             stallStartEntered.countDown();

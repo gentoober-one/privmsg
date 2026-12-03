@@ -201,11 +201,17 @@ public final class MainActivity extends Activity {
     }
     private void createInvite() {
         final EditText alias = input("Apelido para este contato");
-        new AlertDialog.Builder(this).setTitle("Criar convite").setMessage("O apelido fica apenas neste aparelho. Compartilhe o convite por um canal privado.").setView(alias)
+        LinearLayout fields = new LinearLayout(this); fields.setPadding(dp(20), 0, dp(20), 0); fields.setOrientation(LinearLayout.VERTICAL);
+        fields.addView(alias);
+        android.widget.CheckBox restricted = new android.widget.CheckBox(this);
+        restricted.setText("Convite com acesso restrito (experimental)");
+        fields.addView(restricted);
+        fields.addView(text("Requer uma versão compatível. Quem tiver o convite pode tentar acessar o contato; compartilhe-o por um canal privado.", 13, MUTED, false));
+        new AlertDialog.Builder(this).setTitle("Criar convite").setMessage("O apelido fica apenas neste aparelho.").setView(fields)
             .setNegativeButton("Cancelar", null).setPositiveButton("Criar", (d, w) -> {
                 String name = alias.getText().toString().trim();
                 if (name.isEmpty()) { alert("Apelido necessário", "Escolha um apelido local para identificar o contato."); return; }
-                call("create_invite", args("alias", name), result -> {
+                call(restricted.isChecked() ? "create_invite_v2" : "create_invite", args("alias", name), result -> {
                     if (result == null) return;
                     String invite = result.optString("invite", "");
                     if (invite.isEmpty()) { alert("Convite indisponível", "Não foi possível criar o convite."); return; }
@@ -227,7 +233,7 @@ public final class MainActivity extends Activity {
             if (!InviteInput.looksComplete(code)) { alert("Convite incompleto ou inválido", "Confira se você copiou o convite inteiro e tente novamente."); return; }
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
             JSONObject request = args("alias", name); try { request.put("invite", code); } catch (Exception ignoredException) { }
-            call("accept_invite", request, result -> {
+            call(code.startsWith("privmsg2:") ? "accept_invite_v2" : "accept_invite", request, result -> {
                 if (result == null) { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true); return; }
                 dialog.dismiss();
                 String id = result.optString("relation", ""); if (id.isEmpty()) loadHome(); else openConversation(id);

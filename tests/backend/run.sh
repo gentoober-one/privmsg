@@ -24,9 +24,13 @@ java -jar "$TEMP/ecj.jar" -17 -encoding UTF-8 -classpath "$TEMP/json.jar:$TEMP/g
  tests/openpgp/src/android/util/JsonToken.java tests/openpgp/src/android/util/JsonReader.java \
  tests/backend/src/android/util/Base64.java tests/backend/src/android/content/Context.java \
  tests/backend/src/one/gentoober/privmsg/GpgEngine.java tests/backend/src/one/gentoober/privmsg/SecureStore.java \
- tests/backend/src/one/gentoober/privmsg/TorBackend.java tests/backend/src/one/gentoober/privmsg/BackendTest.java tests/backend/src/one/gentoober/privmsg/BackendSchedulerTest.java tests/backend/src/one/gentoober/privmsg/BackendDeliveryBatchTest.java tests/backend/src/one/gentoober/privmsg/BackendAttachmentsTest.java tests/backend/src/one/gentoober/privmsg/BackendMultiContactTest.java tests/backend/src/one/gentoober/privmsg/BackendQueueFairnessTest.java tests/backend/src/one/gentoober/privmsg/BackendHistoryLimitTest.java tests/backend/src/one/gentoober/privmsg/BackendReplyTest.java tests/backend/src/one/gentoober/privmsg/BackendReplyLegacyTest.java tests/backend/src/one/gentoober/privmsg/BackendStartConcurrencyTest.java "$TEMP/LegacyBackend.java" \
+ tests/backend/src/one/gentoober/privmsg/TorBackend.java tests/backend/src/one/gentoober/privmsg/BackendTest.java tests/backend/src/one/gentoober/privmsg/BackendV2Test.java tests/backend/src/one/gentoober/privmsg/BackendSchedulerTest.java tests/backend/src/one/gentoober/privmsg/BackendDeliveryBatchTest.java tests/backend/src/one/gentoober/privmsg/BackendAttachmentsTest.java tests/backend/src/one/gentoober/privmsg/BackendMultiContactTest.java tests/backend/src/one/gentoober/privmsg/BackendQueueFairnessTest.java tests/backend/src/one/gentoober/privmsg/BackendHistoryLimitTest.java tests/backend/src/one/gentoober/privmsg/BackendReplyTest.java tests/backend/src/one/gentoober/privmsg/BackendReplyLegacyTest.java tests/backend/src/one/gentoober/privmsg/BackendStartConcurrencyTest.java "$TEMP/LegacyBackend.java" \
  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/InviteInput.java app/src/main/java/one/gentoober/privmsg/OpenPgp.java \
  tests/common/src/one/gentoober/privmsg/ArtiBackend.java tests/common/src/one/gentoober/privmsg/MessageNotifications.java tests/common/src/one/gentoober/privmsg/DirectorySync.java tests/common/src/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java
+if [ "${PRIVMSG_V2_ONLY:-0}" = 1 ]; then
+  java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendV2Test "$TEMP"
+  exit
+fi
 if [ "${PRIVMSG_BATCH_ONLY:-0}" = 1 ]; then
   java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendDeliveryBatchTest "$TEMP"
   exit
@@ -58,3 +62,5 @@ java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.Bac
 java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendSchedulerTest "$TEMP"
 
 java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendDeliveryBatchTest "$TEMP"
+
+java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendV2Test "$TEMP"

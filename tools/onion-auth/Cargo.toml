@@ -1,0 +1,6 @@
+[package]
+name = "privmsg-onion-auth"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+x25519-dalek = { version = "=3.0.0", features = ["static_secrets", "getrandom"] }

@@ -65,7 +65,19 @@ public final class InviteUiProbe extends Instrumentation {
             click("Aceitar");
             waitNode("Aceitar convite", false);
             if (BackendProvider.acceptCalls != 2) throw new Exception("retry did not reach backend");
-            result.putString("result", "PASS: invalid invite, asynchronous failure, preserved form and retry");
+            if (!"accept_invite".equals(BackendProvider.lastAction)) throw new Exception("legacy invite used wrong action");
+            click("Criar convite");
+            click("Convite com acesso restrito (experimental)");
+            click("Cancelar");
+            click("Aceitar convite");
+            set("Apelido para este contato", "ContatoV2");
+            set("Cole o convite recebido", "privmsg2:" + Base64.getUrlEncoder().encodeToString(wrapper.getBytes(StandardCharsets.UTF_8)));
+            click("Aceitar");
+            long deadline=SystemClock.uptimeMillis()+12000;
+            while(BackendProvider.acceptCalls<3 && SystemClock.uptimeMillis()<deadline) SystemClock.sleep(100);
+            waitNode("Aceitar convite", false);
+            if (BackendProvider.acceptCalls != 3 || !"accept_invite_v2".equals(BackendProvider.lastAction)) throw new Exception("v2 invite used wrong action");
+            result.putString("result", "PASS: invite errors, retry, v1/v2 routing and restricted option");
             finish(0, result);
         } catch (Throwable ex) {
             StringBuilder summary = new StringBuilder(); summarize(root(), summary);

@@ -4,7 +4,7 @@
 
 Converse individualmente e compartilhe arquivos usando serviços onion do Tor e mensagens OpenPGP assinadas e cifradas. O aplicativo não pede telefone, e-mail, nome civil ou cadastro. Cada relação tem suas próprias chaves e seu próprio endereço onion; os apelidos são locais. Este é um projeto separado, inspirado no [encmsg](https://github.com/gentoober-one/encmsg).
 
-**Esta versão é experimental e não passou por auditoria independente. Use apenas dados e mensagens de teste.** A conversa entre dois aparelhos Android ainda precisa ser verificada. Há limitações de proteção local e de distribuição dos componentes descritas abaixo. O [estado do desenvolvimento e os testes pendentes](docs/estado-desenvolvimento.md) registram a integração Arti interrompida para continuidade posterior.
+**Esta versão é experimental e não passou por auditoria independente. Use apenas dados e mensagens de teste.** A conversa entre dois aparelhos Android ainda precisa ser verificada. Há limitações de proteção local e de distribuição dos componentes descritas abaixo. O [estado do desenvolvimento e os testes pendentes](docs/estado-desenvolvimento.md) registra os ensaios realizados e as limitações conhecidas.
 
 ## Instalação para desenvolvimento
 
@@ -14,6 +14,8 @@ O APK é destinado a Android 10 ou superior em aparelhos **arm64-v8a**. Para com
 PRIVMSG_ANDROID_NDK=/caminho/para/android-ndk ./build.sh
 adb install dist/privmsg-android-experimental.apk
 ```
+
+A compilação inclui o helper X25519 de `tools/onion-auth`, com dependências fixadas em `Cargo.lock`. Para reutilizar um helper ARM64 já compilado durante testes, informe `PRIVMSG_ONION_AUTH_BIN=/caminho/para/helper` junto das variáveis do build. A autorização de cliente v2 permanece experimental; veja [suas limitações](docs/defesas-onion-arti.md).
 
 O APK gerado é assinado com uma chave local de **depuração**, criada em `build/debug.keystore`. Guarde essa chave em local privado se precisar atualizar sua própria instalação: um APK assinado por outra chave não atualiza o aplicativo instalado. Essa assinatura serve para desenvolvimento; não estabelece a identidade de um publicador e não é apropriada para uma publicação de produção. Para atualizar uma instalação de desenvolvimento existente, é possível informar a mesma chave com `PRIVMSG_ANDROID_KEYSTORE=/caminho/para/debug.keystore ./build.sh`; esse processo espera o alias e a senha de depuração definidos no script. A compilação não é reproduzível byte a byte.
 

@@ -4,6 +4,7 @@ import android.util.JsonReader;
 import android.util.JsonToken;
 import org.json.JSONObject;
 import java.io.IOException;
+import java.io.File;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.charset.CodingErrorAction;
@@ -19,6 +20,28 @@ import java.util.Set;
 
 /** Envelope OpenPGP; nunca retorna plaintext antes de validar assinatura e contexto. */
 public final class OpenPgp {
+    // A process restart must remove public keyboxes left by an interrupted
+    // join, without deleting a keybox currently in use by another relation.
+    private static final java.util.concurrent.locks.ReentrantReadWriteLock JOIN_TEMP_LOCK =
+        new java.util.concurrent.locks.ReentrantReadWriteLock();
+    private static void deleteJoinDirectory(java.nio.file.Path dir) throws IOException {
+        try (java.util.stream.Stream<java.nio.file.Path> paths=java.nio.file.Files.walk(dir)) {
+            for (java.nio.file.Path path : paths.sorted(java.util.Comparator.reverseOrder()).toArray(java.nio.file.Path[]::new))
+                java.nio.file.Files.deleteIfExists(path);
+        }
+    }
+    static void cleanupJoinKeyboxes(File privateDirectory) throws IOException {
+        if(privateDirectory==null) throw new IOException("Armazenamento indisponível");
+        JOIN_TEMP_LOCK.writeLock().lock();
+        try (java.nio.file.DirectoryStream<java.nio.file.Path> entries=java.nio.file.Files.newDirectoryStream(privateDirectory.toPath(),"join-keybox-*")) {
+            for(java.nio.file.Path entry:entries) {
+                if(!entry.getFileName().toString().matches("join-keybox-[0-9]+")) continue;
+                // walk() does not follow symbolic links. A link itself is removed,
+                // never anything it points to.
+                deleteJoinDirectory(entry);
+            }
+        } finally { JOIN_TEMP_LOCK.writeLock().unlock(); }
+    }
     private static final int MAX_KEY = 65536, MAX_MESSAGE = 400 * 1024, MAX_CIPHER = 512 * 1024;
     private static final long MAX_CLOCK_SKEW_SECONDS = 30;
     private static final long KEY_CACHE_MILLIS = 5000;
@@ -224,18 +247,59 @@ public final class OpenPgp {
         if (signatures != 1 || (encrypted && !decrypted)) throw failure();
     }
     public byte[] seal(JSONObject payload, String sender, String recipient) throws IOException {
-        validate(payload, sender, recipient, payload == null ? null : payload.optString("conversation", null), payload == null ? null : new HashSet<>(Arrays.asList(payload.optString("type", ""))));
+        int version=payload == null ? 0 : payload.optInt("v",0);
+        validate(payload, sender, recipient, payload == null ? null : payload.optString("conversation", null), payload == null ? null : new HashSet<>(Arrays.asList(payload.optString("type", ""))),version);
         byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
         if (data.length > MAX_MESSAGE || (!"attachment_part".equals(payload.optString("type")) && data.length > 16384)) throw failure();
         usable(sender); usable(recipient);
         return run(data, MAX_CIPHER, "--trust-model", "always", "--local-user", sender, "--recipient", recipient, "--sign", "--encrypt").stdout;
     }
     public JSONObject open(byte[] ciphertext, String expectedSender, String expectedRecipient, String conversation, Set<String> allowedTypes) throws IOException {
+        return open(ciphertext,expectedSender,expectedRecipient,conversation,allowedTypes,1);
+    }
+    public JSONObject open(byte[] ciphertext, String expectedSender, String expectedRecipient, String conversation, Set<String> allowedTypes, int expectedVersion) throws IOException {
         // Decrypting old ciphertext does not make GnuPG reject a revoked or
         // expired recipient primary key, so always check that key afresh.
         usable(expectedSender); usableFresh(expectedRecipient);
         if (ciphertext == null || ciphertext.length == 0 || ciphertext.length > MAX_CIPHER) throw failure();
         GpgEngine.Result r = engine.run(Arrays.asList("--decrypt"), ciphertext, MAX_MESSAGE);
+        return validateOpened(r,expectedSender,expectedRecipient,conversation,allowedTypes,expectedVersion);
+    }
+
+    /** Verify an invitation join without importing an untrusted peer into the
+     * relationship keyring. Only public keys enter the temporary keybox; the
+     * recipient's secret key remains in the existing GnuPG home and agent. */
+    JSONObject openUnpinnedJoin(byte[] ciphertext, byte[] peerKey, String peer, String local,
+                                String conversation, File privateDirectory) throws IOException {
+        return openUnpinnedJoin(ciphertext,peerKey,peer,local,conversation,privateDirectory,1);
+    }
+    JSONObject openUnpinnedJoin(byte[] ciphertext, byte[] peerKey, String peer, String local,
+                                String conversation, File privateDirectory, int expectedVersion) throws IOException {
+        if (privateDirectory == null || ciphertext == null || ciphertext.length == 0 || ciphertext.length > MAX_CIPHER)
+            throw failure();
+        if (!fingerprint(peer).equals(inspectPublic(peerKey))) throw failure();
+        usableFresh(local);
+        byte[] ownPublic=exportPublic(local);
+        JOIN_TEMP_LOCK.readLock().lock();
+        java.nio.file.Path dir=null;
+        try {
+            dir=java.nio.file.Files.createTempDirectory(privateDirectory.toPath(), "join-keybox-");
+            String ring=dir.resolve("public.kbx").toAbsolutePath().toString();
+            List<String> options=Arrays.asList("--no-default-keyring", "--keyring", ring,
+                "--trustdb-name",dir.resolve("trustdb.gpg").toAbsolutePath().toString());
+            List<String> command=new ArrayList<>(options); command.add("--import");
+            if (engine.run(command, ownPublic, 65536).exitCode != 0 || engine.run(command, peerKey, 65536).exitCode != 0)
+                throw failure();
+            command=new ArrayList<>(options); command.add("--decrypt");
+            GpgEngine.Result result=engine.run(command,ciphertext,MAX_MESSAGE);
+            return validateOpened(result,peer,local,conversation,java.util.Collections.singleton("join"),expectedVersion);
+        } finally {
+            try { if(dir!=null) deleteJoinDirectory(dir); }
+            finally { JOIN_TEMP_LOCK.readLock().unlock(); }
+        }
+    }
+    private JSONObject validateOpened(GpgEngine.Result r, String expectedSender, String expectedRecipient,
+                                      String conversation, Set<String> allowedTypes, int expectedVersion) throws IOException {
         if (r.exitCode != 0) {
             if (rejectedInput(r)) throw new AuthenticationFailure();
             throw failure();
@@ -246,13 +310,13 @@ public final class OpenPgp {
             validateJson(raw);
             JSONObject payload = new JSONObject(raw);
             if (!"attachment_part".equals(payload.optString("type")) && r.stdout.length > 16384) throw failure();
-            validate(payload, expectedSender, expectedRecipient, conversation, allowedTypes);
+            validate(payload, expectedSender, expectedRecipient, conversation, allowedTypes,expectedVersion);
             return payload;
         } catch (Exception invalid) { throw new AuthenticationFailure(); }
     }
-    private static void validate(JSONObject value, String sender, String recipient, String conversation, Set<String> types) throws IOException {
+    private static void validate(JSONObject value, String sender, String recipient, String conversation, Set<String> types, int expectedVersion) throws IOException {
         fingerprint(sender); fingerprint(recipient);
-        if (value == null || !(value.opt("v") instanceof Integer) || value.optInt("v", 0) != 1 ||
+        if ((expectedVersion!=1 && expectedVersion!=2) || value == null || !(value.opt("v") instanceof Integer) || value.optInt("v", 0) != expectedVersion ||
             conversation == null || !conversation.matches("[0-9a-f]{64}") || !conversation.equals(value.optString("conversation")) ||
             !sender.equals(value.optString("sender")) || !recipient.equals(value.optString("recipient")) ||
             types == null || !types.contains(value.optString("type")) || !value.optString("id").matches("[0-9a-f]{64}")) throw failure();

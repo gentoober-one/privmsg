@@ -7,9 +7,48 @@ import java.util.concurrent.*;
 /** GnuPG e Tor Linux reais; Android keystore e JNI são simulados. */
 public class BackendTorTest {
     interface Condition { boolean okay() throws Exception; }
-    static void waitFor(Condition condition,String why) throws Exception { long end=System.currentTimeMillis()+120000; while(System.currentTimeMillis()<end){if(condition.okay())return;Thread.sleep(500);}throw new AssertionError(why); }
+    // A Tor bootstrap can take 180 seconds and publication of the onion is
+    // asynchronous. The production retry delay can reach five minutes.
+    // Keep the real-network deadline above both bounds without weakening any
+    // delivery/deduplication assertion; diagnostics never print contact data.
+    static void waitFor(Condition condition,String phase) throws Exception {
+        long started=System.nanoTime();
+        long deadline=started+TimeUnit.MINUTES.toNanos(10);
+        long nextReport=started+TimeUnit.SECONDS.toNanos(45);
+        System.out.println("Tor real: aguardando " + phase);
+        while(System.nanoTime()-deadline<0) {
+            if(condition.okay()) {
+                System.out.println("Tor real: " + phase + " concluída em " + TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started) + " s");
+                return;
+            }
+            if(System.nanoTime()-nextReport>=0) {
+                System.out.println("Tor real: ainda aguardando " + phase + " (" + TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started) + " s)");
+                nextReport=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
+            }
+            Thread.sleep(500);
+        }
+        throw new AssertionError(phase + ": prazo excedido");
+    }
     static JSONObject req(String id)throws Exception{return new JSONObject().put("relation",id);}
     static JSONObject chat(AndroidBackend b,String id)throws Exception{return b.call("get_conversation",req(id));}
+    // This host test creates two backends in one JVM, so the discarded one
+    // does not lose its static-executor timers as a killed Android process
+    // would. After closing/draining its transport, remove its timer while its
+    // worker is idle; otherwise it could write stale data into the test store.
+    static void cancelRetiredTimer(AndroidBackend backend,String id) throws Exception {
+        java.lang.reflect.Field field=AndroidBackend.class.getDeclaredField("delivery"); field.setAccessible(true);
+        java.lang.reflect.Method cancel=AndroidBackend.class.getDeclaredMethod("cancelPump",String.class); cancel.setAccessible(true);
+        waitFor(() -> {
+            synchronized(backend) {
+                java.util.Map<?,?> delivery=(java.util.Map<?,?>)field.get(backend);
+                Object slot=delivery.get(id);
+                if(slot==null) return true;
+                java.lang.reflect.Field running=slot.getClass().getDeclaredField("running"); running.setAccessible(true);
+                if(running.getBoolean(slot)) return false;
+                cancel.invoke(backend,id); return true;
+            }
+        },"encerramento do agendador anterior");
+    }
     public static void main(String[] args)throws Exception {
         try {
             Context ca=new Context(new File(args[0],"a")), cb=new Context(new File(args[0],"b"));
@@ -17,22 +56,30 @@ public class BackendTorTest {
             a.call("create_profile",new JSONObject());b.call("create_profile",new JSONObject());
             String invite=a.call("create_invite",new JSONObject().put("alias","B")).getString("invite");
             String id=b.call("accept_invite",new JSONObject().put("alias","A").put("invite",invite)).getString("relation");
-            waitFor(() -> !chat(a,id).optString("peer_fingerprint").isEmpty(),"join timeout");
+            waitFor(() -> !chat(a,id).optString("peer_fingerprint").isEmpty(),"aceitação do convite");
             a.call("confirm_fingerprints",req(id));b.call("confirm_fingerprints",req(id));
-            waitFor(() -> chat(a,id).optBoolean("peer_verified")&&chat(b,id).optBoolean("peer_verified"),"verification timeout");
+            waitFor(() -> chat(a,id).optBoolean("peer_verified")&&chat(b,id).optBoolean("peer_verified"),"confirmação bilateral");
             // Let any already-scheduled confirmation request finish before targeting the receipt.
             Thread.sleep(6000);
             TorBackend.dropCondition = () -> { try { return chat(b,id).getJSONArray("messages").length() > 0; } catch(Exception e) { return false; } };
             TorBackend.dropNext.set(true);
             a.call("send_message",req(id).put("text","mensagem sintética real via Tor"));
-            if(!TorBackend.lost.await(90,TimeUnit.SECONDS))throw new AssertionError("recibo não descartado");
+            waitFor(() -> TorBackend.lost.getCount()==0,"descarte controlado do recibo");
             if(chat(b,id).getJSONArray("messages").length()!=1)throw new AssertionError("mensagem não persistida");
+            // This fixture closes the Tor process and constructs a second
+            // backend in the same JVM. The first backend's scheduled tasks can
+            // still exist; retire its transport and cancel its idle timer. This
+            // is not a full process restart. The Android instrumentation
+            // separately force-stops its own isolated package.
+            System.out.println("Tor real: recriando o backend após parar o transporte (mesma JVM)");
             TorBackend.closeContext(cb);
-            AndroidBackend restarted = new AndroidBackend(cb);
-            waitFor(() -> {chat(restarted,id); return "delivered".equals(chat(a,id).getJSONArray("messages").getJSONObject(0).optString("delivery"));},"delivery timeout");
+            cancelRetiredTimer(b,id);
+            Context restoredContext=new Context(cb.getFilesDir());
+            AndroidBackend restarted = new AndroidBackend(restoredContext);
+            waitFor(() -> {chat(restarted,id); return "delivered".equals(chat(a,id).getJSONArray("messages").getJSONObject(0).optString("delivery"));},"reenvio após reinício");
             if(chat(restarted,id).getJSONArray("messages").length()!=1)throw new AssertionError("duplicata");
             restarted.call("send_message",req(id).put("text","resposta sintética"));
-            waitFor(() -> "delivered".equals(chat(restarted,id).getJSONArray("messages").getJSONObject(1).optString("delivery")),"reverse timeout");
+            waitFor(() -> "delivered".equals(chat(restarted,id).getJSONArray("messages").getJSONObject(1).optString("delivery")),"entrega na direção oposta");
             if(chat(a,id).getJSONArray("messages").length()!=2)throw new AssertionError("resposta ausente");
             System.out.println("OK: convite, confirmação bilateral, mensagens e recibos em dois sentidos, recibo perdido, reinício e deduplicação; GnuPG e Tor Linux reais, Android simulado");
         } finally {TorBackend.closeAll();}

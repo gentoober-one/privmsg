@@ -23,18 +23,19 @@ public final class ArtiConfigTest {
         if (!value) throw new AssertionError(message);
     }
     public static void main(String[] args) throws Exception {
-        File root = new File(args[0]), state = new File(root, "state"), cache = new File(root, "cache");
-        check(state.mkdir() && cache.mkdir(), "diretórios de teste indisponíveis");
+        File root = new File(args[0]), state = new File(root, "state"), cache = new File(root, "cache"), auth = new File(root, "auth");
+        check(state.mkdir() && cache.mkdir() && auth.mkdir(), "diretórios de teste indisponíveis");
         Files.setPosixFilePermissions(state.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
         Files.setPosixFilePermissions(cache.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
-        field("state", null, state); field("cache", null, cache);
+        Files.setPosixFilePermissions(auth.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        field("state", null, state); field("cache", null, cache); field("clientAuthDir", null, auth);
         File ports = new File(root, "ports.json");
         Context context = new Context(new File(root, "context"), root.toString());
         String first = "a".repeat(64), second = "b".repeat(64);
         try (ServerSocket one = new ServerSocket(0, 8, InetAddress.getLoopbackAddress());
              ServerSocket two = new ServerSocket(0, 8, InetAddress.getLoopbackAddress())) {
             ArtiBackend a = new ArtiBackend(context, first, data -> data);
-            ArtiBackend b = new ArtiBackend(context, second, data -> data);
+            ArtiBackend b = new ArtiBackend(context, second, data -> data,"A".repeat(52),null,null);
             field("listener", a, one); field("listener", b, two);
             Map<String, ArtiBackend> relations = new LinkedHashMap<>();
             relations.put(first, a); relations.put(second, b);
@@ -47,6 +48,8 @@ public final class ArtiConfigTest {
                 check(section.contains("rate_limit_at_intro=[25,200]\n"), "taxa ausente");
             }
             check(!toml.contains("enable_pow"), "PoW não está disponível nesta compilação");
+            check(toml.contains("[onion_services.\""+second+"\".restricted_discovery]\nenabled=true"), "serviço restrito ausente");
+            check(toml.contains("[[storage.keystore.ctor.clients]]"), "keyring cliente ausente");
             File conf = new File(root, "active.toml");
             Files.write(conf.toPath(), toml.getBytes(StandardCharsets.UTF_8));
             File log = new File(root, "arti.log");

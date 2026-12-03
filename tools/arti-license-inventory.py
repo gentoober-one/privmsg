@@ -18,7 +18,7 @@ import tarfile
 import tomllib
 
 FEATURES = ('tokio,rustls-ring,static-sqlite,onion-service-client,'
-            'onion-service-service,onion-service-cli-extra,vanguards,harden')
+            'onion-service-service,onion-service-cli-extra,vanguards,harden,restricted-discovery')
 PATTERN = re.compile(r'(?i)^(?:licen[sc]e|copying|notice|copyright|authors|credits)(?:[._-].*)?$')
 PKG = re.compile(r'^([A-Za-z0-9_-]+) v([A-Za-z0-9.+_-]+)(?: \([^)]*\))?$')
 

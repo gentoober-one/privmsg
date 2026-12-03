@@ -51,11 +51,13 @@ public final class ArtiBackend implements AutoCloseable {
     private static final long VALIDATION_RETRY_DELAY_NANOS=TimeUnit.SECONDS.toNanos(60);
     private static final LinkedHashMap<String,File> LEGACY=new LinkedHashMap<>();
     private static Context app;
-    private static File root,state,cache,conf,portFile,binary,supervisor,lockFile;
+    private static File root,state,cache,conf,portFile,binary,supervisor,lockFile,clientAuthDir;
     private static volatile RuntimeState runtime;
     private final Context context;
     private final String relation;
     private final Handler handler;
+    private final String localAuthPublic;
+    private String peerAuthOnion, peerAuthPrivate;
     private final long connectionDeadlineMs;
     private final String isolationToken=randomToken();
     private final Semaphore slots=new Semaphore(8);
@@ -74,13 +76,25 @@ public final class ArtiBackend implements AutoCloseable {
         RuntimeState(Process process) { this.process=process; }
     }
     public ArtiBackend(Context context,String relation,Handler handler) {
-        this(context,relation,handler,CONNECTION_DEADLINE_MS);
+        this(context,relation,handler,CONNECTION_DEADLINE_MS,null,null,null);
     }
     // Package-private deadline override keeps slow-client tests fast; production
     // always uses the public constructor and its fixed deadline.
     ArtiBackend(Context context,String relation,Handler handler,long deadlineMs) {
-        if(context==null || handler==null || !validId(relation) || deadlineMs<=0) throw new IllegalArgumentException("Relação inválida");
+        this(context,relation,handler,deadlineMs,null,null,null);
+    }
+    /** Restricted discovery is opt-in per relation; existing v1 contacts remain unchanged. */
+    public ArtiBackend(Context context,String relation,Handler handler,String localPublic,String peerOnion,String peerPrivate) {
+        this(context,relation,handler,CONNECTION_DEADLINE_MS,localPublic,peerOnion,peerPrivate);
+    }
+    private ArtiBackend(Context context,String relation,Handler handler,long deadlineMs,String localPublic,String peerOnion,String peerPrivate) {
+        if(context==null || handler==null || !validId(relation) || deadlineMs<=0 ||
+           (localPublic!=null && !validAuthKey(localPublic)) ||
+           ((peerOnion==null)!=(peerPrivate==null)) ||
+           (peerOnion!=null && (localPublic==null || !validOnion(peerOnion) || !validAuthKey(peerPrivate))))
+            throw new IllegalArgumentException("Relação inválida");
         this.context=context.getApplicationContext();this.relation=relation;this.handler=handler;this.connectionDeadlineMs=deadlineMs;
+        this.localAuthPublic=localPublic;this.peerAuthOnion=peerOnion;this.peerAuthPrivate=peerPrivate;
     }
     private static String randomToken() {
         byte[] value=new byte[32];new java.security.SecureRandom().nextBytes(value);StringBuilder out=new StringBuilder();
@@ -88,6 +102,90 @@ public final class ArtiBackend implements AutoCloseable {
     }
     private static boolean validId(String id) {return id!=null && id.matches("[a-f0-9]{64}");}
     private static boolean validOnion(String host) {return host!=null && host.matches("[a-z2-7]{55}d\\.onion");}
+    private static boolean validAuthKey(String value) {return value!=null && value.matches("[A-Z2-7]{51}[AQ]");}
+
+    private static String base32(byte[] bytes,int offset,int length) {
+        final char[] alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".toCharArray();
+        StringBuilder out=new StringBuilder((length*8+4)/5);int bits=0,acc=0;
+        for(int i=0;i<length;i++) {
+            acc=(acc<<8)|(bytes[offset+i]&255);bits+=8;
+            while(bits>=5){bits-=5;out.append(alphabet[(acc>>>bits)&31]);}
+        }
+        if(bits>0)out.append(alphabet[(acc<<(5-bits))&31]);
+        return out.toString();
+    }
+    /** Generate a fresh discovery keypair without placing secrets in argv or logs. */
+    public static String[] generateClientAuth(Context context) throws IOException {
+        if(context==null)throw new IOException("Contexto indisponível");
+        File helper=new File(context.getApplicationInfo().nativeLibraryDir,"libonion-auth.so");
+        Process process=new ProcessBuilder(helper.getAbsolutePath()).redirectError(new File("/dev/null")).start();
+        byte[] material=new byte[65];
+        try {
+            boolean done;
+            try { done=process.waitFor(30,TimeUnit.SECONDS); }
+            catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("Operação interrompida",e);}
+            if(!done){process.destroyForcibly();throw new IOException("Geração de chave indisponível");}
+            if(process.exitValue()!=0)throw new IOException("Geração de chave indisponível");
+            int used=0,n;
+            try(InputStream in=process.getInputStream()) {
+                while(used<material.length && (n=in.read(material,used,material.length-used))!=-1)used+=n;
+            }
+            if(used!=64)throw new IOException("Chave inválida");
+            return new String[]{base32(material,0,32),base32(material,32,32)};
+        } finally { Arrays.fill(material,(byte)0);if(process.isAlive())process.destroyForcibly(); }
+    }
+
+    // Arti's CLI C Tor keystore consumes regular files on demand. These files
+    // are private app data, not a replacement for the Keystore-encrypted state;
+    // flash storage may retain deleted blocks. See the documented limitation.
+    private static void cleanupClientAuth() throws IOException {
+        File[] files=clientAuthDir.listFiles();if(files==null)throw new IOException("Armazenamento indisponível");
+        boolean changed=false;
+        for(File f:files) {
+            if(!f.getName().matches("(?:[a-f0-9]{64}\\.auth_private|auth-[A-Za-z0-9-]+\\.new)"))
+                throw new IOException("Arquivo de autorização inválido");
+            if(Files.isDirectory(f.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))throw new IOException("Arquivo de autorização inválido");
+            changed|=Files.deleteIfExists(f.toPath());
+        }
+        if(changed)DirectorySync.sync(clientAuthDir);
+    }
+    private static void removeClientAuth(String id) throws IOException {
+        if(clientAuthDir==null)return;
+        if(Files.deleteIfExists(new File(clientAuthDir,id+".auth_private").toPath()))DirectorySync.sync(clientAuthDir);
+    }
+    private boolean clientAuthMatches(String peer,String secret) throws IOException {
+        File target=new File(clientAuthDir,relation+".auth_private");
+        if(!Files.isRegularFile(target.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS) || target.length()>256)return false;
+        byte[] wanted=(peer.substring(0,56)+":descriptor:x25519:"+secret+"\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] existing=null;
+        try { existing=Files.readAllBytes(target.toPath());return java.security.MessageDigest.isEqual(wanted,existing); }
+        finally { Arrays.fill(wanted,(byte)0);if(existing!=null)Arrays.fill(existing,(byte)0); }
+    }
+    private void writeClientAuth(String peer,String secret) throws IOException {
+        if(!validOnion(peer)||!validAuthKey(secret)||clientAuthDir==null)throw new IOException("Autorização inválida");
+        File target=new File(clientAuthDir,relation+".auth_private");
+        File temporary=File.createTempFile("auth-",".new",clientAuthDir);
+        try {
+            try { Os.chmod(temporary.getAbsolutePath(),0600); }
+            catch(android.system.ErrnoException e){throw new IOException("Autorização indisponível",e);}
+            byte[] content=(peer.substring(0,56)+":descriptor:x25519:"+secret+"\n").getBytes(StandardCharsets.US_ASCII);
+            try(FileOutputStream out=new FileOutputStream(temporary)){out.write(content);out.getFD().sync();}
+            finally { Arrays.fill(content,(byte)0); }
+            Files.move(temporary.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            DirectorySync.sync(clientAuthDir);
+        } finally { Files.deleteIfExists(temporary.toPath()); }
+    }
+    /** Provision a verified peer credential without restarting the shared Arti process. */
+    public void setPeerAuth(String peer,String secret) throws IOException {
+        synchronized(LOCK) {
+            if(localAuthPublic==null||closed||RELATIONS.get(relation)!=this||!processAlive(runtime)||!validOnion(peer)||!validAuthKey(secret))
+                throw new IOException("Autorização indisponível");
+            if(peerAuthOnion!=null && (!peerAuthOnion.equals(peer)||!peerAuthPrivate.equals(secret)))throw new IOException("Autorização alterada");
+            for(ArtiBackend other:RELATIONS.values())if(other!=this && peer.equals(other.peerAuthOnion))throw new IOException("Destino já utilizado");
+            if(peerAuthOnion!=null && clientAuthMatches(peer,secret))return;
+            writeClientAuth(peer,secret);peerAuthOnion=peer;peerAuthPrivate=secret;
+        }
+    }
     private static void privateDir(File dir) throws IOException {
         try {
             if(!dir.exists() && !dir.mkdirs())throw new IOException("Diretório indisponível");
@@ -107,10 +205,11 @@ public final class ArtiBackend implements AutoCloseable {
             app=c;KNOWN.clear();UNUSABLE.clear();RETRY_VALIDATION.clear();LEGACY.clear();
             root=c.getDir("privmsg-arti",Context.MODE_PRIVATE);privateDir(root);
             state=new File(root,"state");cache=new File(root,"cache");privateDir(state);privateDir(cache);
+            clientAuthDir=new File(root,"client-auth");privateDir(clientAuthDir);
             conf=new File(root,"active.toml");
             binary=new File(c.getApplicationInfo().nativeLibraryDir,"libarti.so");
             supervisor=new File(c.getApplicationInfo().nativeLibraryDir,"libarti-supervisor.so");lockFile=new File(root,"runtime.lock");
-            try(StateLock ignored=new StateLock()) { cleanupOrphanValidations(); for(String id:ids){
+            try(StateLock ignored=new StateLock()) { cleanupOrphanValidations(); cleanupClientAuth(); for(String id:ids){
                 if(!validId(id))throw new IOException("Relação inválida");
                 KNOWN.add(id);
                 File legacy=c.getDir("onion-"+id,Context.MODE_PRIVATE);
@@ -188,12 +287,19 @@ public final class ArtiBackend implements AutoCloseable {
         StringBuilder out=new StringBuilder();
         out.append("[storage]\nstate_dir=\"").append(esc(state)).append("\"\ncache_dir=\"").append(esc(cache)).append("\"\nport_info_file=\"").append(esc(portInfo)).append("\"\n")
            .append("[proxy]\nsocks_listen=\"127.0.0.1:auto\"\ndns_listen=[]\n[address_filter]\nallow_onion_addrs=true\n[logging]\nconsole=\"info\"\n");
+        // Installed once at startup: Arti reads client keys on demand, so a
+        // validated join can add a key without restarting other relations.
+        out.append("[[storage.keystore.ctor.clients]]\nid=\"privmsg-clients\"\npath=\"").append(esc(clientAuthDir)).append("\"\n");
         for(Map.Entry<String,File> e:LEGACY.entrySet())out.append("[storage.keystore.ctor.services.\"").append(e.getKey()).append("\"]\npath=\"").append(esc(e.getValue())).append("\"\nid=\"legacy-").append(e.getKey()).append("\"\n");
-        for(ArtiBackend b:relations.values())out.append("[onion_services.\"").append(b.relation).append("\"]\nproxy_ports=[[\"80\",\"127.0.0.1:").append(b.listener.getLocalPort()).append("\"]]\n")
+        for(ArtiBackend b:relations.values()) {
+            out.append("[onion_services.\"").append(b.relation).append("\"]\nproxy_ports=[[\"80\",\"127.0.0.1:").append(b.listener.getLocalPort()).append("\"]]\n")
             // Closing an overloaded rendezvous circuit complements the local
             // connection cap. Intro limits are a request to the intro relay;
             // Arti itself does not enforce them.
             .append("max_concurrent_streams_per_circuit=8\nrate_limit_at_intro=[25,200]\n");
+            if(b.localAuthPublic!=null)out.append("[onion_services.\"").append(b.relation).append("\".restricted_discovery]\nenabled=true\n")
+                .append("[onion_services.\"").append(b.relation).append("\".restricted_discovery.static_keys]\npeer=\"descriptor:x25519:").append(b.localAuthPublic).append("\"\n");
+        }
         return out.toString();
     }
     private static void writeAtomically(File target,String value) throws IOException {
@@ -328,6 +434,7 @@ public final class ArtiBackend implements AutoCloseable {
     public void start() throws Exception {
         synchronized(LOCK){
             if(app==null||!app.getFilesDir().equals(context.getFilesDir())||closed||RELATIONS.containsKey(relation))throw new IOException("Relação indisponível");
+            if(peerAuthOnion!=null)for(ArtiBackend other:RELATIONS.values())if(peerAuthOnion.equals(other.peerAuthOnion))throw new IOException("Destino já utilizado");
             if(UNUSABLE.contains(relation))retryLegacyValidation(relation);
             // A stopped Arti can leave relation objects behind. Close those
             // listeners as well before treating the next start as a fresh runtime.
@@ -335,6 +442,7 @@ public final class ArtiBackend implements AutoCloseable {
             listener=new ServerSocket();listener.bind(new InetSocketAddress(InetAddress.getByAddress(LOOPBACK),0),8);
             boolean first=RELATIONS.isEmpty();RELATIONS.put(relation,this);boolean complete=false,reconfigured=false;File staged=null;
             try {
+                if(peerAuthOnion!=null)writeClientAuth(peerAuthOnion,peerAuthPrivate);
                 if(first)portFile=new File(root,"ports-"+UUID.randomUUID().toString()+".json");
                 staged=File.createTempFile("pending-", ".toml",root);writeAtomically(staged,config(RELATIONS,portFile));
                 boolean mayGenerate=!KNOWN.contains(relation);
@@ -369,7 +477,7 @@ public final class ArtiBackend implements AutoCloseable {
                 KNOWN.add(relation);Thread server=new Thread(this::serve,"privmsg-arti-listener");server.setDaemon(true);server.start();complete=true;
             }finally{
                 if(staged!=null)Files.deleteIfExists(staged.toPath());
-                if(!complete){RELATIONS.remove(relation,this);closed=true;if(listener!=null)try{listener.close();}catch(IOException ignored){};if(first||reconfigured)stopAll();}
+                if(!complete){RELATIONS.remove(relation,this);closed=true;if(listener!=null)try{listener.close();}catch(IOException ignored){};try{removeClientAuth(relation);}catch(IOException ignored){}if(first||reconfigured)stopAll();}
             }
         }
     }
@@ -378,6 +486,11 @@ public final class ArtiBackend implements AutoCloseable {
     }
     public byte[] send(String host,byte[] payload) throws IOException {
         RuntimeState r=runtime;if(closed||onion==null||!processAlive(r))throw new IOException("Aguardando conexão Tor");
+        if(localAuthPublic!=null) synchronized(LOCK) {
+            if(peerAuthOnion==null || !peerAuthOnion.equals(host) ||
+               !Files.isRegularFile(new File(clientAuthDir,relation+".auth_private").toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Autorização indisponível");
+        }
         return sendToSocks(host,payload,r.socksPort,isolationToken,this);
     }
     /** Username/password act as a stream-isolation token in Arti, not access control. */
@@ -437,8 +550,14 @@ public final class ArtiBackend implements AutoCloseable {
         r.process.destroy();try{if(!r.process.waitFor(45,TimeUnit.SECONDS)){r.process.destroyForcibly();if(!r.process.waitFor(15,TimeUnit.SECONDS))throw new IOException("Arti ainda está encerrando");}}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("Parada interrompida",e);}
         runtime=null;if(portFile!=null)Files.deleteIfExists(portFile.toPath());
     }
-    private static void stopAll() throws IOException {for(ArtiBackend b:new ArrayList<>(RELATIONS.values()))b.closeLocal();RELATIONS.clear();stopRuntime();}
+    private static void stopAll() throws IOException {
+        IOException failure=null;
+        for(ArtiBackend b:new ArrayList<>(RELATIONS.values())){b.closeLocal();try{removeClientAuth(b.relation);}catch(IOException e){failure=e;}}
+        RELATIONS.clear();try{stopRuntime();}catch(IOException e){failure=e;}
+        if(failure!=null)throw failure;
+    }
     @Override public void close(){synchronized(LOCK){if(closed)return;closeLocal();RELATIONS.remove(relation,this);try{
+        removeClientAuth(relation);
         if(RELATIONS.isEmpty()){stopRuntime();return;}
         RuntimeState r=runtime;if(!processAlive(r)){stopAll();return;}int count;synchronized(r){count=r.reloads;}
         writeAtomically(conf,config(RELATIONS,portFile));Os.kill((int)r.process.pid(),OsConstants.SIGHUP);
@@ -453,6 +572,7 @@ public final class ArtiBackend implements AutoCloseable {
         if(runtime!=null)stopRuntime();
         try(StateLock ignored=new StateLock()) {
             cleanupOrphanValidations();
+            removeClientAuth(id);
             deleteTree(new File(state,"keystore/hss/"+id));deleteTree(new File(state,"hss/"+id));deleteTree(new File(state,"hss/"+id+".lock"));
             File legacy=LEGACY.remove(id);if(legacy==null)legacy=context.getApplicationContext().getDir("onion-"+id,Context.MODE_PRIVATE);deleteTree(legacy);KNOWN.remove(id);UNUSABLE.remove(id);RETRY_VALIDATION.remove(id);
             DirectorySync.sync(root);

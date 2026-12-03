@@ -13,3 +13,18 @@ ARTI_BIN=/caminho/absoluto/para/arti ./tests/arti_config/run.sh
 ```
 
 O teste inspeciona o TOML produzido pelo `ArtiBackend`, gera uma identidade de teste e inicia o proxy Arti com ele. Ele verifica aceitação e inicialização da configuração; não prova a aplicação da taxa por pontos de introdução, a resistência a DoS ou o funcionamento da variante ARM64 no Android. A integração no Galaxy e o tráfego real têm testes próprios.
+
+## Autorização experimental de cliente
+
+A compilação de desenvolvimento habilita `restricted-discovery` do Arti para relações v2. O serviço recebe apenas a chave pública X25519 de seu par antes de publicar o onion; a chave privada para consultar o serviço do contato é recebida em uma mensagem assinada e cifrada, ou no convite privado assinado. As relações v1 existentes continuam com a configuração anterior. O convite v2 precisa continuar privado: quem obtiver sua credencial pode tentar acessar o serviço, e a autorização onion não substitui a confirmação bilateral das fingerprints nem a validação do protocolo.
+
+O helper `tools/onion-auth` gera pares com a biblioteca `x25519-dalek` e envia os 64 bytes apenas pelo pipe ao processo do aplicativo, sem parâmetros de linha de comando. O estado durável é cifrado pelo Android Keystore. Porém, a interface de chaveiros C Tor do Arti CLI requer um arquivo regular `.auth_private` durante a operação: o aplicativo o grava em um diretório privado 0700, com modo 0600, e o remove ao encerrar a relação ou quando reinicia após uma queda. Se o processo cair, o arquivo permanece até a próxima inicialização bem-sucedida; a exclusão não garante apagar blocos de memória flash. O arquivo operacional não recebe a proteção criptográfica adicional do estado Keystore e sua existência é uma limitação da integração atual.
+
+Os testes abaixo usam chaves e processos sintéticos. O primeiro também simula uma queda abrupta e verifica a limpeza na inicialização seguinte. O segundo cria serviços onion reais e compara Arti e C Tor nos dois sentidos; precisa do pacote Python `cryptography`, do C Tor e de uma conexão à rede Tor. Nenhuma chave ou convite real é usado.
+
+```sh
+ONION_AUTH_HOST_BIN=/caminho/absoluto/para/helper-linux ./tests/arti_auth/run.sh
+python3 tests/arti_auth/tor_cross.py --arti /caminho/absoluto/para/arti-com-restricted-discovery
+```
+
+Esses testes não provam o apagamento físico de segredos, proteção contra um aparelho comprometido ou revogação imediata de circuitos já estabelecidos. A versão v2 permanece experimental até a prova de interoperabilidade entre o APK ARM64 e o par Linux, com reinício e contatos anteriores preservados.

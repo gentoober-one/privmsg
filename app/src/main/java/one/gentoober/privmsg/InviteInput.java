@@ -12,7 +12,7 @@ final class InviteInput {
         return Base64.getUrlDecoder().decode(text);
     }
     static boolean looksComplete(String invite) {
-        if (invite == null || !invite.startsWith("privmsg1:") || invite.length() > 180000) return false;
+        if (invite == null || !(invite.startsWith("privmsg1:") || invite.startsWith("privmsg2:")) || invite.length() > 180000) return false;
         try {
             JSONObject wrapper = new JSONObject(new String(decode(invite.substring(9)), StandardCharsets.UTF_8));
             return decode(wrapper.getString("public_key")).length > 0 && decode(wrapper.getString("signed")).length > 0;

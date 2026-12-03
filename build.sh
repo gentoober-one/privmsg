@@ -28,6 +28,15 @@ mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/lib/arm64-v8a"
 # GnuPG executables and dependencies are packaged as native ARM64 files.
 "$ROOT/prepare-gpg.sh"
 cp "$ROOT"/app/src/main/jniLibs/arm64-v8a/*.so "$WORK/lib/arm64-v8a/"
+# Use a separately built helper when explicitly provided, otherwise build from
+# the locked source. It transmits key material only through its standard output.
+if [ -n "${PRIVMSG_ONION_AUTH_BIN:-}" ]; then
+  test -f "$PRIVMSG_ONION_AUTH_BIN"
+  cp "$PRIVMSG_ONION_AUTH_BIN" "$WORK/lib/arm64-v8a/libonion-auth.so"
+else
+  "$ROOT/prepare-onion-auth.sh"
+  cp "$ROOT/build/arti-android/libonion-auth.so" "$WORK/lib/arm64-v8a/libonion-auth.so"
+fi
 # Arti and its process supervisor are separately built, pinned ARM64 programs.
 # Developers may provide an existing matching Arti binary when iterating.
 if [ -n "${PRIVMSG_ARTI_ANDROID_BIN:-}" ]; then
