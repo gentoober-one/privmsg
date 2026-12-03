@@ -19,7 +19,7 @@ public final class AndroidBackend implements PrivmsgBackend {
     private final SecureRandom random = new SecureRandom();
     private JSONObject state;
     private boolean transportRegistered;
-    private static final int MAX_CONTACTS = 16;
+    private static final int MAX_CONTACTS = 16, MAX_HISTORY = 500, MAX_PENDING = 100;
     private final java.util.Map<String, ArtiBackend> connections = new java.util.HashMap<>();
     // Always acquire lifecycle before this monitor. Network callbacks only use
     // this monitor, so starting a different relation cannot block them.
@@ -276,10 +276,61 @@ public final class AndroidBackend implements PrivmsgBackend {
         if (!(value instanceof String) || !((String)value).matches("[a-f0-9]{64}")) throw new Exception("referência inválida");
         return (String)value;
     }
+    // The queue includes multipart attachments, which have no cipher field.
+    // Unknown or incomplete outgoing states are kept rather than silently lost.
+    private static boolean pending(JSONObject m) {
+        return "out".equals(m.optString("direction")) &&
+            (m.has("cipher") || "queued".equals(m.optString("delivery")));
+    }
+    private void ensureQueueSpace(JSONArray list) throws Exception {
+        int count=0; boolean changed=false; long time=now();
+        for(int i=0;i<list.length();i++) {
+            JSONObject m=list.getJSONObject(i);
+            if(!pending(m)) continue;
+            if(m.has("expires") && m.optLong("expires")<=time) {
+                m.remove("cipher"); m.remove("part_ids"); m.remove("next_part");
+                m.put("delivery","expired"); changed=true;
+            } else count++;
+        }
+        // Expiry must survive even if a later send fails or the queue stays full.
+        if(changed) save();
+        if(count>=MAX_PENDING) throw new Exception("limite da fila pendente");
+    }
+    private static boolean removable(JSONObject m) {
+        if(pending(m)) return false;
+        if("in".equals(m.optString("direction"))) return true;
+        return "out".equals(m.optString("direction")) &&
+            ("delivered".equals(m.optString("delivery")) || "expired".equals(m.optString("delivery")));
+    }
+    // Call immediately before appending and saving. Never evict queued data.
+    // Return true when encrypted attachment chunks may have become orphaned.
+    private static boolean makeHistoryRoom(JSONArray list) throws Exception {
+        boolean attachmentRemoved=false;
+        while(list.length()>=MAX_HISTORY) {
+            boolean removed=false;
+            for(int i=0;i<list.length();i++) {
+                JSONObject item=list.getJSONObject(i);
+                if(removable(item)) {
+                    attachmentRemoved |= "attachment".equals(item.optString("type"));
+                    list.remove(i); removed=true; break;
+                }
+            }
+            // A legacy state may already have 500 queued items. Keep them all
+            // and accept new incoming data until that backlog is delivered.
+            if(!removed) break;
+        }
+        return attachmentRemoved;
+    }
+    private void cleanupRotatedAttachments(boolean changed) {
+        if(!changed) return;
+        // Never remove chunks before the state removing their references is durable.
+        // If cleanup fails, a later startup sweep will remove the orphaned chunks.
+        try { syncPersistence(); sweepAttachments(); } catch(Exception ignored) { }
+    }
     private JSONObject sendMessage(String id,String text,String replyTo) throws Exception {
         JSONObject c=contact(id); if (!c.optBoolean("local_verified") || !c.optBoolean("peer_verified") || c.optBoolean("blocked") || c.optBoolean("key_changed")) throw new Exception("contato não verificado");
         if (text == null || text.isEmpty() || text.getBytes(StandardCharsets.UTF_8).length>12000) throw new Exception("mensagem inválida");
-        JSONArray list=c.getJSONArray("messages"); if (list.length()>=500) throw new Exception("limite de mensagens");
+        JSONArray list=c.getJSONArray("messages"); ensureQueueSpace(list);
         if (replyTo != null) {
             boolean found=false;
             for(int i=0;i<list.length();i++) if(replyTo.equals(list.getJSONObject(i).optString("id"))) { found=true; break; }
@@ -291,8 +342,9 @@ public final class AndroidBackend implements PrivmsgBackend {
         byte[] cipher=pgp(id).seal(m,c.getString("local_fpr"),c.getString("peer_fpr"));
         JSONObject stored=new JSONObject().put("id",m.getString("id")).put("direction","out").put("text",text).put("delivery","queued").put("cipher",b64(cipher)).put("expires",m.getLong("expires"));
         if (replyTo != null) stored.put("reply_to",replyTo);
+        boolean rotated=makeHistoryRoom(list);
         list.put(stored);
-        save(); schedulePump(id); return okay();
+        save(); cleanupRotatedAttachments(rotated); schedulePump(id); return okay();
     }
     private JSONObject block(String id) throws Exception {
         JSONObject c=contact(id); c.put("blocked",true); save();
@@ -447,15 +499,16 @@ public final class AndroidBackend implements PrivmsgBackend {
             pruneSeen(c,time);
             if(!seen.has(messageId)) {
                 if(seen.length()>=20000) throw new Exception("limite de registros");
-                JSONArray history=c.getJSONArray("messages"); if(history.length()>=500) throw new Exception("limite de mensagens");
+                JSONArray history=c.getJSONArray("messages");
                 JSONObject received=new JSONObject().put("id",messageId).put("direction","in").put("text",text);
                 if(replyTo!=null) received.put("reply_to",replyTo);
+                boolean rotated=makeHistoryRoom(history);
                 history.put(received);
                 seen.put(messageId,time+DEDUP_AGE);
                 java.util.Iterator<String> it=seen.keys(); java.util.ArrayList<String> expired=new java.util.ArrayList<>();
                 while(it.hasNext()) { String k=it.next(); if(seen.optLong(k)<=time) expired.add(k); }
                 for(String k:expired) { seen.remove(k); JSONObject attachmentSeen=c.optJSONObject("attachment_seen"); if(attachmentSeen!=null) attachmentSeen.remove(k); }
-                save();
+                save(); cleanupRotatedAttachments(rotated);
                 MessageNotifications.received(context);
             }
             reply=envelope(id,c,"ack").put("reference",messageId);
@@ -502,7 +555,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         JSONObject c=contact(id);
         if(!c.optBoolean("local_verified") || !c.optBoolean("peer_verified") || c.optBoolean("blocked") || c.optBoolean("key_changed")) throw new Exception("contato não verificado");
         name=attachmentName(name); mime=attachmentMime(mime);
-        JSONArray list=c.getJSONArray("messages"); if(list.length()>=500) throw new Exception("limite de mensagens");
+        JSONArray list=c.getJSONArray("messages"); ensureQueueSpace(list);
         long available=ATTACHMENT_TOTAL-attachmentUsage(); if(available<0) throw new Exception("armazenamento cheio");
         String message=randomId(); JSONArray ids=new JSONArray(); int parts=0; long total=0; boolean committed=false;
         try {
@@ -517,9 +570,10 @@ public final class AndroidBackend implements PrivmsgBackend {
                 }
             }
             long created=now();
+            boolean rotated=makeHistoryRoom(list);
             list.put(new JSONObject().put("id",message).put("type","attachment").put("direction","out").put("name",name).put("mime",mime).put("size",total)
                 .put("created",created).put("expires",created+QUEUE_AGE).put("part_ids",ids).put("next_part",0).put("delivery","queued"));
-            save(); committed=true; schedulePump(id); return okay();
+            save(); committed=true; cleanupRotatedAttachments(rotated); schedulePump(id); return okay();
         } finally {
             if(!committed) {
                 // save() can throw after rename: keep data whenever the reloaded state
@@ -632,11 +686,13 @@ public final class AndroidBackend implements PrivmsgBackend {
         if(isNew) {
             JSONArray history=c.getJSONArray("messages");
             for(int i=0;i<history.length();i++) if(attachment.equals(history.getJSONObject(i).optString("id"))) throw new Exception("arquivo repetido");
-            if(part!=0 || incoming.length()>=8 || attachmentUsage()+size>ATTACHMENT_TOTAL || history.length()>=500) throw new Exception("limite de arquivos");
+            if(part!=0 || incoming.length()>=8 || attachmentUsage()+size>ATTACHMENT_TOTAL) throw new Exception("limite de arquivos");
             partial=new JSONObject().put("name",name).put("mime",mime).put("size",size).put("created",created).put("expires",expires).put("next",0);
         }
         if(partial.getInt("next")!=part || !name.equals(partial.getString("name")) || !mime.equals(partial.getString("mime")) || size!=partial.getLong("size") || created!=partial.getLong("created") || expires!=partial.getLong("expires")) throw new Exception("fragmento fora de ordem");
         attachments.put(id,attachment,part,chunk);
+        // Reserve room only when the complete attachment becomes visible.
+        boolean rotated=part+1==count && makeHistoryRoom(c.getJSONArray("messages"));
         if(isNew) incoming.put(attachment,partial);
         partial.put("next",part+1); seen.put(messageId,time+DEDUP_AGE); attachmentSeen.put(messageId,attachment+":"+part);
         java.util.ArrayList<String> old=new java.util.ArrayList<>();
@@ -645,7 +701,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         if(part+1==count) {
             incoming.remove(attachment); c.getJSONArray("messages").put(new JSONObject().put("id",attachment).put("type","attachment").put("direction","in").put("name",name).put("mime",mime).put("size",size));
         }
-        try { save(); } catch(Exception e) { throw e; }
+        save(); cleanupRotatedAttachments(rotated);
         if(part+1==count) MessageNotifications.received(context);
     }
 

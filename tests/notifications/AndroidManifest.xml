@@ -10,5 +10,6 @@
         </service>
     </application>
     <instrumentation android:name="one.gentoober.privmsg.UiProbe" android:targetPackage="one.gentoober.privmsg.notificationprobe" android:functionalTest="true" android:label="Privmsg teste de interface" />
+    <instrumentation android:name="one.gentoober.privmsg.PrivacyUiProbe" android:targetPackage="one.gentoober.privmsg.notificationprobe" android:functionalTest="true" android:label="Privmsg teste de teclado" />
     <instrumentation android:name="one.gentoober.privmsg.NotificationProbe" android:targetPackage="one.gentoober.privmsg.notificationprobe" android:functionalTest="true" android:label="Privmsg sonda isolada" />
 </manifest>

@@ -12,7 +12,7 @@ trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 mkdir -p "$WORK/classes" "$WORK/dex" "$ROOT/dist" "$ROOT/build"
 java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/classes" \
   app/src/main/java/one/gentoober/privmsg/ConnectionService.java app/src/main/java/one/gentoober/privmsg/MessageNotifications.java \
-  app/src/main/java/one/gentoober/privmsg/MainActivity.java \
+  app/src/main/java/one/gentoober/privmsg/MainActivity.java app/src/main/java/one/gentoober/privmsg/InviteInput.java \
   tests/notifications/src/one/gentoober/privmsg/*.java
 (cd "$WORK/classes" && zip -qr "$WORK/classes.jar" .)
 java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/classes.jar"
