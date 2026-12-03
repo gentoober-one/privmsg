@@ -83,12 +83,15 @@ public final class ReceiveRaceTest {
         evil.importPublic(receiverPgp.exportPublic(a.recipientFpr));
         JSONObject replacement=new JSONObject().put("v",1).put("conversation",a.id).put("id",hex(998)).put("sender",evilFpr).put("recipient",a.recipientFpr).put("type","join").put("token",hex(997)).put("onion","a".repeat(55)+"d.onion");
         byte[] replacementFrame=new JSONObject().put("kind","join").put("public_key",Base64.getUrlEncoder().encodeToString(evil.exportPublic(evilFpr))).put("payload",Base64.getUrlEncoder().encodeToString(evil.seal(replacement,evilFpr,a.recipientFpr))).toString().getBytes(StandardCharsets.UTF_8);
-        // An identity change during validation must reject the already-decrypted message.
+        // A forged replacement must not disrupt an in-flight legitimate message.
         byte[] changing=a.frame(4);Gate change=new Gate(ctx,a.id,"--decrypt");Future<byte[]> f=workers.submit(()->receive(r,a.id,changing));change.waitEntered();
-        BackendTest.reject(()->receive(r,a.id,replacementFrame),"join com nova chave deveria suspender a relação");
-        check("key_changed".equals(BackendTest.conversation(r,a.id).getString("state")),"troca assinada não suspendeu a relação");
-        change.free();rejected(f);check(messages(r,a.id)==2,"mensagem persistida após troca de chave");
-        // Restore verification only in this synthetic fixture for the next race.
+        BackendTest.reject(()->receive(r,a.id,replacementFrame),"join com chave substituta foi aceito");
+        check(!"key_changed".equals(BackendTest.conversation(r,a.id).getString("state")),"join não autenticado suspendeu a relação");
+        change.free();a.verifyAck(f.get(15,TimeUnit.SECONDS),4);check(messages(r,a.id)==3,"mensagem legítima perdida após join substituto");
+        // Recheck still rejects an actual state change occurring during decrypt.
+        byte[] stateChange=a.frame(8);Gate stateGate=new Gate(ctx,a.id,"--decrypt");Future<byte[]> stateFuture=workers.submit(()->receive(r,a.id,stateChange));stateGate.waitEntered();
+        synchronized(r){state(r).getJSONObject("contacts").getJSONObject(a.id).put("key_changed",true);}
+        stateGate.free();rejected(stateFuture);check(messages(r,a.id)==3,"mensagem persistida após mudança de estado");
         synchronized(r){state(r).getJSONObject("contacts").getJSONObject(a.id).put("key_changed",false).put("local_verified",true).put("peer_verified",true);}
         // Blocking while validation is outside the monitor discards the message.
         byte[] blocking=c.frame(7);Gate block=new Gate(ctx,c.id,"--decrypt");Future<byte[]> blocked=workers.submit(()->receive(r,c.id,blocking));block.waitEntered();
@@ -100,7 +103,7 @@ public final class ReceiveRaceTest {
         // A block after commit but before ACK encryption finishes suppresses the ACK.
         byte[] beforeAck=a.frame(6);Gate seal=new Gate(ctx,a.id,"--encrypt");Future<byte[]> s=workers.submit(()->receive(r,a.id,beforeAck));seal.waitEntered();
         r.call("block",BackendTest.request(a.id));seal.free();rejected(s);
-        check(messages(r,a.id)==3,"mensagem já persistida antes do bloqueio desapareceu");
+        check(messages(r,a.id)==4,"mensagem já persistida antes do bloqueio desapareceu");
         workers.shutdownNow();System.out.println("PASS: duplicata, persistência antes do ACK, progresso de outro contato e corridas de troca, encerramento e bloqueio");
     }
 }

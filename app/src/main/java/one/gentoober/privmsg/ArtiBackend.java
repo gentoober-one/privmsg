@@ -15,6 +15,8 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /** Arti onion-only transport. Identity and all operations are per relation;
@@ -23,6 +25,9 @@ public final class ArtiBackend implements AutoCloseable {
     public interface Handler { byte[] receive(byte[] request) throws Exception; }
     private static final Object LOCK = new Object();
     private static final int MAX_FRAME=1024*1024, TIMEOUT=20000;
+    // Bound the complete inbound exchange, not just each individual read. Allow
+    // time for a Tor stream to carry an attachment part and a GnuPG response.
+    private static final long CONNECTION_DEADLINE_MS=60000;
     private static final byte[] LOOPBACK={127,0,0,1};
     private static final Semaphore GLOBAL_SLOTS=new Semaphore(16);
     // No queue: overload closes the incoming socket instead of accumulating
@@ -31,6 +36,10 @@ public final class ArtiBackend implements AutoCloseable {
         0,16,60,TimeUnit.SECONDS,new SynchronousQueue<Runnable>(),task->{
             Thread thread=new Thread(task,"privmsg-arti-connection");thread.setDaemon(true);return thread;
         },new ThreadPoolExecutor.AbortPolicy());
+    private static final ScheduledThreadPoolExecutor DEADLINES=new ScheduledThreadPoolExecutor(1,task->{
+        Thread thread=new Thread(task,"privmsg-arti-deadline");thread.setDaemon(true);return thread;
+    });
+    static { DEADLINES.setRemoveOnCancelPolicy(true); }
     private static final LinkedHashMap<String,ArtiBackend> RELATIONS=new LinkedHashMap<>();
     private static final Set<String> KNOWN=new HashSet<>();
     // Status reads must not wait for the transport lock while another onion
@@ -47,6 +56,7 @@ public final class ArtiBackend implements AutoCloseable {
     private final Context context;
     private final String relation;
     private final Handler handler;
+    private final long connectionDeadlineMs;
     private final String isolationToken=randomToken();
     private final Semaphore slots=new Semaphore(8);
     private final Set<Socket> sockets=Collections.synchronizedSet(new HashSet<Socket>());
@@ -64,8 +74,13 @@ public final class ArtiBackend implements AutoCloseable {
         RuntimeState(Process process) { this.process=process; }
     }
     public ArtiBackend(Context context,String relation,Handler handler) {
-        if(context==null || handler==null || !validId(relation)) throw new IllegalArgumentException("Relação inválida");
-        this.context=context.getApplicationContext();this.relation=relation;this.handler=handler;
+        this(context,relation,handler,CONNECTION_DEADLINE_MS);
+    }
+    // Package-private deadline override keeps slow-client tests fast; production
+    // always uses the public constructor and its fixed deadline.
+    ArtiBackend(Context context,String relation,Handler handler,long deadlineMs) {
+        if(context==null || handler==null || !validId(relation) || deadlineMs<=0) throw new IllegalArgumentException("Relação inválida");
+        this.context=context.getApplicationContext();this.relation=relation;this.handler=handler;this.connectionDeadlineMs=deadlineMs;
     }
     private static String randomToken() {
         byte[] value=new byte[32];new java.security.SecureRandom().nextBytes(value);StringBuilder out=new StringBuilder();
@@ -174,7 +189,11 @@ public final class ArtiBackend implements AutoCloseable {
         out.append("[storage]\nstate_dir=\"").append(esc(state)).append("\"\ncache_dir=\"").append(esc(cache)).append("\"\nport_info_file=\"").append(esc(portInfo)).append("\"\n")
            .append("[proxy]\nsocks_listen=\"127.0.0.1:auto\"\ndns_listen=[]\n[address_filter]\nallow_onion_addrs=true\n[logging]\nconsole=\"info\"\n");
         for(Map.Entry<String,File> e:LEGACY.entrySet())out.append("[storage.keystore.ctor.services.\"").append(e.getKey()).append("\"]\npath=\"").append(esc(e.getValue())).append("\"\nid=\"legacy-").append(e.getKey()).append("\"\n");
-        for(ArtiBackend b:relations.values())out.append("[onion_services.\"").append(b.relation).append("\"]\nproxy_ports=[[\"80\",\"127.0.0.1:").append(b.listener.getLocalPort()).append("\"]]\n");
+        for(ArtiBackend b:relations.values())out.append("[onion_services.\"").append(b.relation).append("\"]\nproxy_ports=[[\"80\",\"127.0.0.1:").append(b.listener.getLocalPort()).append("\"]]\n")
+            // Closing an overloaded rendezvous circuit complements the local
+            // connection cap. Intro limits are a request to the intro relay;
+            // Arti itself does not enforce them.
+            .append("max_concurrent_streams_per_circuit=8\nrate_limit_at_intro=[25,200]\n");
         return out.toString();
     }
     private static void writeAtomically(File target,String value) throws IOException {
@@ -392,12 +411,22 @@ public final class ArtiBackend implements AutoCloseable {
                 if(closed){GLOBAL_SLOTS.release();slots.release();socket.close();continue;}
                 sockets.add(socket);
             }
-            Runnable worker=()->{try(Socket s=socket){s.setSoTimeout(TIMEOUT);byte[] req=readFrame(new DataInputStream(s.getInputStream()));byte[] reply=handler.receive(req);writeFrame(new DataOutputStream(s.getOutputStream()),reply);}catch(Exception ignored){}finally{sockets.remove(socket);GLOBAL_SLOTS.release();slots.release();}};
+            final ScheduledFuture<?> deadline;
+            try {
+                deadline=DEADLINES.schedule(()->{try{socket.close();}catch(IOException ignored){}},connectionDeadlineMs,TimeUnit.MILLISECONDS);
+            } catch(RuntimeException|Error failure) {
+                sockets.remove(socket);try{socket.close();}finally{GLOBAL_SLOTS.release();slots.release();}
+                throw failure;
+            }
+            // Closing a socket releases a blocked read/write. A handler already
+            // doing cryptographic work must finish independently; its slot is
+            // held until then and no ACK is sent on the expired connection.
+            Runnable worker=()->{try(Socket s=socket){s.setSoTimeout(TIMEOUT);byte[] req=readFrame(new DataInputStream(s.getInputStream()));byte[] reply=handler.receive(req);writeFrame(new DataOutputStream(s.getOutputStream()),reply);}catch(Exception ignored){}finally{deadline.cancel(false);sockets.remove(socket);GLOBAL_SLOTS.release();slots.release();}};
             try{CONNECTIONS.execute(worker);}
             catch(RejectedExecutionException rejected){
-                sockets.remove(socket);try{socket.close();}finally{GLOBAL_SLOTS.release();slots.release();}
+                deadline.cancel(false);sockets.remove(socket);try{socket.close();}finally{GLOBAL_SLOTS.release();slots.release();}
             }catch(RuntimeException|Error failure){
-                sockets.remove(socket);try{socket.close();}finally{GLOBAL_SLOTS.release();slots.release();}
+                deadline.cancel(false);sockets.remove(socket);try{socket.close();}finally{GLOBAL_SLOTS.release();slots.release();}
                 throw failure;
             }
         }catch(IOException ignored){if(!closed)close();break;}}

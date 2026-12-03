@@ -139,11 +139,12 @@ public class BackendTest {
         TorBackend.stallRelease.countDown();
         check(TorBackend.sentFrames.await(20,TimeUnit.SECONDS),"mensagem enfileirada durante envio não foi reenviada sem polling");
         TorBackend.sentFrames = null;
-        // A new key can suspend the relation only if it signs a valid join for this exact context.
+        // A different key in an already used invitation cannot pollute the pinned keyring or suspend the relation.
         String firstFpr=conversation(first,rel2).getString("local_fingerprint");
         GpgEngine firstEngine=new GpgEngine(cc,rel2);
         OpenPgp firstPgp=new OpenPgp(firstEngine);
         evil.importPublic(firstPgp.exportPublic(firstFpr));
+        byte[] beforeKeys=firstEngine.run(java.util.Arrays.asList("--export"),new byte[0],65536).stdout;
         byte[] evilKey=evil.exportPublic(evilFpr);
         JSONObject replacement=new JSONObject().put("v",1).put("conversation",rel2).put("id","e".repeat(64))
                 .put("sender",evilFpr).put("recipient",firstFpr).put("type","join").put("token","a".repeat(64))
@@ -165,10 +166,13 @@ public class BackendTest {
         packet.put("payload",java.util.Base64.getUrlEncoder().encodeToString(replacementCipher));
         byte[] replacementFrame=packet.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
         reject(() -> TorBackend.inject(cc,replacementFrame),"mudança de chave foi aceita");
-        JSONObject changed=conversation(first,rel2);
-        check("key_changed".equals(changed.optString("state")),"chave alterada não sinalizada");
-        check(!changed.optBoolean("local_verified") && !changed.optBoolean("peer_verified"),"confiança não foi suspensa");
-        reject(() -> first.call("send_message",request(rel2).put("text","não enviar")),"envio após troca de chave");
-        System.out.println("OK: convites, confirmação, assinaturas inválidas, troca de chave, falha de persistência, reinício e deduplicação (Tor/Android simulados, GnuPG real)");
+        JSONObject unchanged=conversation(first,rel2);
+        check(!"key_changed".equals(unchanged.optString("state")),"join não autenticado suspendeu a relação");
+        check(unchanged.optBoolean("local_verified") && unchanged.optBoolean("peer_verified"),"confiança legítima alterada");
+        byte[] afterKeys=firstEngine.run(java.util.Arrays.asList("--export"),new byte[0],65536).stdout;
+        check(java.util.Arrays.equals(beforeKeys,afterKeys),"join substituto poluiu o chaveiro durável");
+        first.call("send_message",request(rel2).put("text","relação continua funcional"));
+        waitFor(()->conversation(second,rel2).getJSONArray("messages").toString().contains("relação continua funcional"),"mensagem legítima após join substituto");
+        System.out.println("OK: convites, confirmação, assinaturas inválidas, substituição rejeitada, falha de persistência, reinício e deduplicação (Tor/Android simulados, GnuPG real)");
     }
 }

@@ -13,7 +13,8 @@ java -jar "$TEMP/ecj.jar" -17 -encoding UTF-8 -classpath "$TEMP/json.jar:$TEMP/g
  tests/openpgp/src/android/util/JsonToken.java tests/openpgp/src/android/util/JsonReader.java \
  tests/backend/src/android/util/Base64.java tests/backend/src/android/content/Context.java \
  tests/backend/src/one/gentoober/privmsg/GpgEngine.java tests/backend/src/one/gentoober/privmsg/SecureStore.java tests/backend/src/one/gentoober/privmsg/TorBackend.java \
- tests/backend/src/one/gentoober/privmsg/BackendTest.java tests/backend_receive/src/one/gentoober/privmsg/ReceiveRaceTest.java \
+ tests/backend/src/one/gentoober/privmsg/BackendTest.java tests/backend_receive/src/one/gentoober/privmsg/ReceiveRaceTest.java tests/backend_receive/src/one/gentoober/privmsg/ReceivePrefilterTest.java \
  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/InviteInput.java app/src/main/java/one/gentoober/privmsg/OpenPgp.java \
  tests/common/src/one/gentoober/privmsg/ArtiBackend.java tests/common/src/one/gentoober/privmsg/MessageNotifications.java tests/common/src/one/gentoober/privmsg/DirectorySync.java tests/common/src/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java
+java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.ReceivePrefilterTest "$TEMP"
 java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.ReceiveRaceTest "$TEMP"

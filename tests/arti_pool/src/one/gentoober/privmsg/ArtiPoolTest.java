@@ -15,7 +15,10 @@ public final class ArtiPoolTest {
     }
     static String id(char c){char[] chars=new char[64];Arrays.fill(chars,c);return new String(chars);}
     static ArtiBackend backend(Context context,char id,ArtiBackend.Handler h)throws Exception{
-        ArtiBackend b=new ArtiBackend(context,id(id),h);
+        return backend(context,id,h,-1);
+    }
+    static ArtiBackend backend(Context context,char id,ArtiBackend.Handler h,long deadline)throws Exception{
+        ArtiBackend b=deadline>0?new ArtiBackend(context,id(id),h,deadline):new ArtiBackend(context,id(id),h);
         ServerSocket listener=new ServerSocket(0,50,InetAddress.getByAddress(new byte[]{127,0,0,1}));
         Field f=ArtiBackend.class.getDeclaredField("listener");f.setAccessible(true);f.set(b,listener);
         Method serve=ArtiBackend.class.getDeclaredMethod("serve");serve.setAccessible(true);

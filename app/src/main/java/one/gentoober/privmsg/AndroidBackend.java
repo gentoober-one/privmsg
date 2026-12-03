@@ -378,6 +378,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         closeAllConnections();
         try {
             keyrings.remove(id);
+            authGates.remove(id);
             GpgEngine.deleteRelation(context,id);
             ArtiBackend.deleteRelation(context,id);
             JSONObject ended=state.optJSONObject("ended"); if(ended==null){ ended=new JSONObject(); state.put("ended",ended); }
@@ -530,23 +531,86 @@ public final class AndroidBackend implements PrivmsgBackend {
             }
         }
     }
-    private byte[] receive(String id,byte[] frame) throws Exception {
+    // Reject invalid and oversized input before looking up or invoking GnuPG.
+    // Base64 bounds follow OpenPgp's decoded limits, including attachment parts.
+    private static final int MAX_WIRE_CIPHER = 512 * 1024, MAX_WIRE_KEY = 65536;
+    static final class IncomingFrame {
+        final String kind;
+        final byte[] payload, publicKey;
+        IncomingFrame(String kind, byte[] payload, byte[] publicKey) {
+            this.kind=kind; this.payload=payload; this.publicKey=publicKey;
+        }
+    }
+    private static byte[] decodeWireField(JSONObject packet, String name, int maxBytes) throws Exception {
+        Object value=packet.opt(name);
+        if (!(value instanceof String)) throw new Exception("mensagem inválida");
+        String encoded=(String)value;
+        int length=encoded.length(), limit=((maxBytes+2)/3)*4;
+        if (length==0 || length>limit || length%4==1) throw new Exception("mensagem inválida");
+        int padding=0;
+        for(int i=0;i<length;i++) {
+            char ch=encoded.charAt(i);
+            if(ch=='=') { padding++; if(padding>2) throw new Exception("mensagem inválida"); }
+            else if(padding!=0 || !(ch>='A'&&ch<='Z' || ch>='a'&&ch<='z' || ch>='0'&&ch<='9' || ch=='-' || ch=='_')) throw new Exception("mensagem inválida");
+        }
+        if(padding>0 && length%4!=0) throw new Exception("mensagem inválida");
+        try {
+            byte[] decoded=un64(encoded);
+            if(decoded.length==0 || decoded.length>maxBytes) throw new Exception("mensagem inválida");
+            return decoded;
+        } catch(IllegalArgumentException invalid) { throw new Exception("mensagem inválida"); }
+    }
+    static IncomingFrame parseIncomingFrame(byte[] frame) throws Exception {
+        if(frame==null) throw new Exception("mensagem inválida");
         JSONObject packet=object(frame);
-        String kind=packet.optString("kind");
+        Object value=packet.opt("kind");
+        if(!(value instanceof String)) throw new Exception("mensagem inválida");
+        String kind=(String)value;
+        if(!"join".equals(kind) && !"message".equals(kind)) throw new Exception("mensagem inválida");
+        byte[] payload=decodeWireField(packet,"payload",MAX_WIRE_CIPHER);
+        byte[] publicKey="join".equals(kind) ? decodeWireField(packet,"public_key",MAX_WIRE_KEY) : null;
+        return new IncomingFrame(kind,payload,publicKey);
+    }
+    // An unauthenticated party knowing an onion can still trigger this short
+    // cooldown. It bounds GnuPG work; it is not a substitute for client auth.
+    static final class AuthenticationGate {
+        static final long WINDOW = java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        static final long COOLDOWN = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        private int failures;
+        private long started, blockedUntil;
+        private boolean activeWindow, blocked;
+        synchronized boolean allow(long now) {
+            if (blocked && now-blockedUntil<0) return false;
+            if (blocked) { blocked=false; activeWindow=false; failures=0; }
+            return true;
+        }
+        synchronized void failed(long now) {
+            if (!activeWindow || now-started>=WINDOW) { activeWindow=true; started=now; failures=0; }
+            if (++failures>=8) { blocked=true; blockedUntil=now+COOLDOWN; activeWindow=false; failures=0; }
+        }
+        synchronized void succeeded() { blocked=false; activeWindow=false; failures=0; }
+    }
+    private final java.util.Map<String,AuthenticationGate> authGates=new java.util.HashMap<>();
+    private byte[] receive(String id,byte[] frame) throws Exception {
+        IncomingFrame packet=parseIncomingFrame(frame);
         // Joins mutate the relation keyring; they remain serialized until the
         // separate invite authentication transition is implemented.
-        if("join".equals(kind)) return receiveJoin(id,packet);
-        if(!"message".equals(kind)) throw new Exception("mensagem inválida");
-        final String peer,local; final OpenPgp g;
+        if("join".equals(packet.kind)) return receiveJoin(id,packet);
+        final String peer,local; final OpenPgp g; final AuthenticationGate gate;
         synchronized(this) {
             JSONObject c=contact(id);
             if(c.optBoolean("blocked") || c.optBoolean("key_changed") || !c.has("peer_fpr")) throw new Exception("contato indisponível");
+            gate=authGates.computeIfAbsent(id, ignored -> new AuthenticationGate());
+            if(!gate.allow(System.nanoTime())) throw new Exception("tentativas temporariamente limitadas");
             peer=c.getString("peer_fpr"); local=c.getString("local_fpr"); g=pgp(id);
         }
         Set<String> types=new HashSet<>(); types.add("confirm"); types.add("text"); types.add("attachment_part");
         // Verify expensive GnuPG work outside the state monitor.  No plaintext
         // is committed until the currently pinned identity is checked again.
-        JSONObject msg=g.open(un64(packet.getString("payload")),peer,local,id,types);
+        final JSONObject msg;
+        try { msg=g.open(packet.payload,peer,local,id,types); }
+        catch (OpenPgp.AuthenticationFailure invalid) { gate.failed(System.nanoTime()); throw invalid; }
+        gate.succeeded();
         JSONObject reply;
         synchronized(this) {
             JSONObject c=contact(id);
@@ -595,24 +659,19 @@ public final class AndroidBackend implements PrivmsgBackend {
         }
         return bytes(new JSONObject().put("payload",b64(sealed)));
     }
-    private synchronized byte[] receiveJoin(String id,JSONObject packet) throws Exception {
+    private synchronized byte[] receiveJoin(String id,IncomingFrame packet) throws Exception {
         JSONObject c=contact(id); if(c.optBoolean("blocked")||c.optBoolean("key_changed")) throw new Exception("contato indisponível");
-        OpenPgp g=pgp(id);
         boolean used=c.optBoolean("invite_used",true);
-        if(!used && (c.optLong("invite_expires")<=now() || c.optInt("attempts")>=8)) throw new Exception("convite indisponível");
+        if(c.optLong("invite_expires")<=now() || (!used && c.optInt("attempts")>=8) || (used && !c.has("peer_fpr"))) throw new Exception("convite indisponível");
+        OpenPgp g=pgp(id);
         if(!used) { c.put("attempts",c.optInt("attempts")+1); save(); }
-        byte[] incomingKey=un64(packet.getString("public_key"));
+        byte[] incomingKey=packet.publicKey;
         String presented=g.inspectPublic(incomingKey);
-        if (used && !c.getString("peer_fpr").equals(presented)) {
-            if (c.optInt("replacement_attempts") >= 8) throw new Exception("limite de tentativas");
-            c.put("replacement_attempts",c.optInt("replacement_attempts")+1); save();
-            g.importPublic(incomingKey,presented);
-            g.open(un64(packet.getString("payload")),presented,c.getString("local_fpr"),id,Collections.singleton("join"));
-            c.put("key_changed",true).put("local_verified",false).put("peer_verified",false); save();
-            throw new Exception("chave alterada");
-        }
+        // A different unauthenticated join is not evidence of an identity
+        // change. Never import it into the pinned contact's durable keyring.
+        if (used && !c.getString("peer_fpr").equals(presented)) throw new Exception("convite já utilizado");
         String peer=g.importPublic(incomingKey,used ? c.getString("peer_fpr") : null);
-        JSONObject msg=g.open(un64(packet.getString("payload")),peer,c.getString("local_fpr"),id,Collections.singleton("join"));
+        JSONObject msg=g.open(packet.payload,peer,c.getString("local_fpr"),id,Collections.singleton("join"));
         String onion=msg.optString("onion");
         if (used) {
             if (c.optLong("invite_expires")<=now()) throw new Exception("convite expirado");

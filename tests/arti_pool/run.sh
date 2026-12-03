@@ -12,3 +12,4 @@ java -jar /tmp/privmsg-android-build/ecj.jar -17 -encoding UTF-8 -classpath "$TE
  tests/arti_backend_host/src/android/system/*.java tests/arti_backend_host/src/one/gentoober/privmsg/DirectorySync.java \
  tests/arti_pool/src/one/gentoober/privmsg/*.java app/src/main/java/one/gentoober/privmsg/ArtiBackend.java
 java -cp "$TEST_DIR/classes:$TEST_DIR/json.jar" one.gentoober.privmsg.ArtiPoolTest "$TEST_DIR"
+java -cp "$TEST_DIR/classes:$TEST_DIR/json.jar" one.gentoober.privmsg.ArtiDeadlineTest "$TEST_DIR"

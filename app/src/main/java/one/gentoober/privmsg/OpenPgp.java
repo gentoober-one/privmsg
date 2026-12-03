@@ -37,6 +37,20 @@ public final class OpenPgp {
         this.engine = engine; this.wallClock = wallClock;
     }
     private static IOException failure() { return new IOException("Operação OpenPGP recusada"); }
+    // A failed authentication is distinguished from process/keyring I/O errors
+    // so a local outage does not trip the per-relation abuse limiter.
+    static final class AuthenticationFailure extends IOException {
+        AuthenticationFailure() { super("Operação OpenPGP recusada"); }
+    }
+    private static boolean rejectedInput(GpgEngine.Result r) {
+        if (r.status == null || r.status.contains("[GNUPG:] NO_SECKEY ")) return false;
+        for (String line : r.status.split("\\n")) {
+            if (!line.startsWith("[GNUPG:] ")) continue;
+            String code=line.substring(9).split(" +",2)[0];
+            if (Arrays.asList("BADSIG","ERRSIG","NODATA","BADMDC","NO_PUBKEY","DECRYPTION_FAILED").contains(code)) return true;
+        }
+        return false;
+    }
     private static String fingerprint(String fpr) throws IOException {
         if (fpr == null || !fpr.matches("(?:[A-F0-9]{40}|[A-F0-9]{64})")) throw failure();
         return fpr;
@@ -221,17 +235,20 @@ public final class OpenPgp {
         // expired recipient primary key, so always check that key afresh.
         usable(expectedSender); usableFresh(expectedRecipient);
         if (ciphertext == null || ciphertext.length == 0 || ciphertext.length > MAX_CIPHER) throw failure();
-        GpgEngine.Result r = run(ciphertext, MAX_MESSAGE, "--decrypt");
-        validateSignature(r, expectedSender, true);
+        GpgEngine.Result r = engine.run(Arrays.asList("--decrypt"), ciphertext, MAX_MESSAGE);
+        if (r.exitCode != 0) {
+            if (rejectedInput(r)) throw new AuthenticationFailure();
+            throw failure();
+        }
         try {
+            validateSignature(r, expectedSender, true);
             String raw = decodeUtf8(r.stdout);
             validateJson(raw);
             JSONObject payload = new JSONObject(raw);
             if (!"attachment_part".equals(payload.optString("type")) && r.stdout.length > 16384) throw failure();
             validate(payload, expectedSender, expectedRecipient, conversation, allowedTypes);
             return payload;
-        } catch (IOException e) { throw e; }
-        catch (Exception e) { throw failure(); }
+        } catch (Exception invalid) { throw new AuthenticationFailure(); }
     }
     private static void validate(JSONObject value, String sender, String recipient, String conversation, Set<String> types) throws IOException {
         fingerprint(sender); fingerprint(recipient);
