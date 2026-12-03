@@ -4,8 +4,6 @@
 
 Converse individualmente e compartilhe arquivos usando serviços onion do Tor e mensagens OpenPGP assinadas e cifradas. O aplicativo não pede telefone, e-mail, nome civil ou cadastro. Cada relação tem suas próprias chaves e seu próprio endereço onion; os apelidos são locais. Este é um projeto separado, inspirado no [encmsg](https://github.com/gentoober-one/encmsg).
 
-**Esta versão é experimental e não passou por auditoria independente. Use apenas dados e mensagens de teste.** A conversa entre dois aparelhos Android ainda precisa ser verificada. Há limitações de proteção local e de distribuição dos componentes descritas abaixo. O [estado do desenvolvimento e os testes pendentes](docs/estado-desenvolvimento.md) registra os ensaios realizados e as limitações conhecidas.
-
 ## Instalação para desenvolvimento
 
 O APK é destinado a Android 10 ou superior em aparelhos **arm64-v8a**. Para compilá-lo em Linux x86-64, instale Java, `keytool`, `curl`, `unzip`, `zip`, `sha256sum`, `dpkg-deb`, `patchelf`, Python 3.11 ou superior, um compilador Rust/Cargo com o alvo `aarch64-linux-android` e um Android NDK para Linux. Instale também `adb` para usar USB. O Arti 2.9.0 é compilado a partir do pacote oficial fixado por hash e seu `Cargo.lock`; a compilação usa diretórios próprios e não altera o SDK global nem o chaveiro GnuPG pessoal:
