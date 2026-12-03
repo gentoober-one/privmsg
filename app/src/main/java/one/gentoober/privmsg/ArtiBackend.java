@@ -12,6 +12,9 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /** Arti onion-only transport. Identity and all operations are per relation;
@@ -22,6 +25,12 @@ public final class ArtiBackend implements AutoCloseable {
     private static final int MAX_FRAME=1024*1024, TIMEOUT=20000;
     private static final byte[] LOOPBACK={127,0,0,1};
     private static final Semaphore GLOBAL_SLOTS=new Semaphore(16);
+    // No queue: overload closes the incoming socket instead of accumulating
+    // requests. The pool is shared, while each relationship keeps its own cap.
+    private static final ThreadPoolExecutor CONNECTIONS=new ThreadPoolExecutor(
+        0,16,60,TimeUnit.SECONDS,new SynchronousQueue<Runnable>(),task->{
+            Thread thread=new Thread(task,"privmsg-arti-connection");thread.setDaemon(true);return thread;
+        },new ThreadPoolExecutor.AbortPolicy());
     private static final LinkedHashMap<String,ArtiBackend> RELATIONS=new LinkedHashMap<>();
     private static final Set<String> KNOWN=new HashSet<>();
     // Status reads must not wait for the transport lock while another onion
@@ -379,8 +388,18 @@ public final class ArtiBackend implements AutoCloseable {
         while(!closed){try{
             final Socket socket=listener.accept();
             if(!slots.tryAcquire()){socket.close();continue;}if(!GLOBAL_SLOTS.tryAcquire()){slots.release();socket.close();continue;}
-            sockets.add(socket);Thread worker=new Thread(()->{try(Socket s=socket){s.setSoTimeout(TIMEOUT);byte[] req=readFrame(new DataInputStream(s.getInputStream()));byte[] reply=handler.receive(req);writeFrame(new DataOutputStream(s.getOutputStream()),reply);}catch(Exception ignored){}finally{sockets.remove(socket);GLOBAL_SLOTS.release();slots.release();}},"privmsg-arti-connection");
-            try{worker.setDaemon(true);worker.start();}catch(RuntimeException|Error failure){sockets.remove(socket);socket.close();GLOBAL_SLOTS.release();slots.release();throw failure;}
+            synchronized(sockets){
+                if(closed){GLOBAL_SLOTS.release();slots.release();socket.close();continue;}
+                sockets.add(socket);
+            }
+            Runnable worker=()->{try(Socket s=socket){s.setSoTimeout(TIMEOUT);byte[] req=readFrame(new DataInputStream(s.getInputStream()));byte[] reply=handler.receive(req);writeFrame(new DataOutputStream(s.getOutputStream()),reply);}catch(Exception ignored){}finally{sockets.remove(socket);GLOBAL_SLOTS.release();slots.release();}};
+            try{CONNECTIONS.execute(worker);}
+            catch(RejectedExecutionException rejected){
+                sockets.remove(socket);try{socket.close();}finally{GLOBAL_SLOTS.release();slots.release();}
+            }catch(RuntimeException|Error failure){
+                sockets.remove(socket);try{socket.close();}finally{GLOBAL_SLOTS.release();slots.release();}
+                throw failure;
+            }
         }catch(IOException ignored){if(!closed)close();break;}}
     }
     private void closeLocal(){closed=true;onion=null;if(listener!=null)try{listener.close();}catch(IOException ignored){}synchronized(sockets){for(Socket s:sockets)try{s.close();}catch(IOException ignored){}sockets.clear();}}

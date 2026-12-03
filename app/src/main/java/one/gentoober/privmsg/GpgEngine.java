@@ -9,6 +9,7 @@ import java.io.OutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -18,6 +19,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -25,7 +27,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  * A disponibilidade dos executáveis e a correção dos fluxos devem ser verificadas no aparelho.
  */
 public final class GpgEngine {
-    private static final Object LOCK = new Object();
+    // Contamos também quem aguarda o lock: só removemos uma entrada quando não
+    // há titulares nem esperadores. Convites usam chaveiros temporários; manter
+    // todos os caminhos para sempre faria o registro crescer sem limite.
+    private static final HashMap<String, HomeLock> HOME_LOCKS = new HashMap<>();
+    private static final class HomeLock {
+        final ReentrantLock lock = new ReentrantLock(true);
+        int users;
+    }
     // Cada processo reserva três trabalhadores antes de abrir seus pipes. Isso
     // também continua seguro quando relações diferentes rodarem em paralelo.
     private static final int MAX_PROCESSES = 8;
@@ -61,8 +70,11 @@ public final class GpgEngine {
         // 128 bits do identificador evitam caminhos longos demais para socket Unix.
         File base = context.getDir("gpg", Context.MODE_PRIVATE);
         home = new File(base, relation.substring(0, 32));
-        if (!home.isDirectory() && !home.mkdirs()) throw new IOException("Chaveiro indisponível");
-        try { Os.chmod(home.getAbsolutePath(), 0700); } catch (Exception e) { throw new IOException("Chaveiro indisponível"); }
+        HomeLock homeLock = acquire(home);
+        try {
+            if (!home.isDirectory() && !home.mkdirs()) throw new IOException("Chaveiro indisponível");
+            try { Os.chmod(home.getAbsolutePath(), 0700); } catch (Exception e) { throw new IOException("Chaveiro indisponível"); }
+        } finally { release(home, homeLock); }
         libraryDir = context.getApplicationInfo().nativeLibraryDir;
         gpg = new File(libraryDir, "libgpg.so").getAbsolutePath();
         agent = new File(libraryDir, "libgpg-agent.so").getAbsolutePath();
@@ -74,7 +86,41 @@ public final class GpgEngine {
 
     /** O chamador deve verificar exitCode, status estruturado e contexto antes de usar stdout. */
     public Result run(List<String> args, byte[] input, int outputLimit) throws IOException {
-        synchronized (LOCK) { return runLocked(args, input, outputLimit); }
+        HomeLock homeLock = acquire(home);
+        try { return runLocked(args, input, outputLimit); }
+        finally { release(home, homeLock); }
+    }
+
+    private static String lockPath(File home) {
+        // O nome usa 128 bits do ID: IDs que colidem nesse prefixo compartilham o lock.
+        return home.getAbsoluteFile().toPath().normalize().toString();
+    }
+
+    private static HomeLock acquire(File home) throws IOException {
+        String path = lockPath(home);
+        HomeLock entry;
+        synchronized (HOME_LOCKS) {
+            entry = HOME_LOCKS.get(path);
+            if (entry == null) { entry = new HomeLock(); HOME_LOCKS.put(path, entry); }
+            entry.users++;
+        }
+        try { entry.lock.lockInterruptibly(); return entry; }
+        catch (InterruptedException e) {
+            unregister(path, entry);
+            Thread.currentThread().interrupt();
+            throw new IOException("Operação interrompida", e);
+        }
+    }
+
+    private static void unregister(String path, HomeLock entry) {
+        synchronized (HOME_LOCKS) {
+            if (--entry.users == 0) HOME_LOCKS.remove(path);
+        }
+    }
+
+    private static void release(File home, HomeLock entry) {
+        entry.lock.unlock();
+        unregister(lockPath(home), entry);
     }
 
     private Result runLocked(List<String> args, byte[] input, int outputLimit) throws IOException {
@@ -186,9 +232,10 @@ public final class GpgEngine {
     /** Exclui apenas o chaveiro privado dessa relação. Não garante exclusão física. */
     public static void deleteRelation(Context context, String relation) throws IOException {
         if (relation == null || !relation.matches("[0-9a-f]{64}")) throw new IOException("Relação inválida");
-        synchronized (LOCK) {
-            File base = context.getDir("gpg", Context.MODE_PRIVATE);
-            File target = new File(base, relation.substring(0, 32));
+        File base = context.getDir("gpg", Context.MODE_PRIVATE);
+        File target = new File(base, relation.substring(0, 32));
+        HomeLock lock = acquire(target);
+        try {
             try {
                 android.system.StructStat st = Os.lstat(target.getAbsolutePath());
                 if (!android.system.OsConstants.S_ISDIR(st.st_mode)) { deleteTree(target); return; }
@@ -230,7 +277,7 @@ public final class GpgEngine {
                 } catch (IOException e) { throw new IOException("Não foi possível encerrar o agente da relação", e); }
             }
             deleteTree(target);
-        }
+        } finally { release(target, lock); }
     }
 
     private static void deleteTree(File item) throws IOException {

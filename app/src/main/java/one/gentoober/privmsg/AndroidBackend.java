@@ -51,7 +51,20 @@ public final class AndroidBackend implements PrivmsgBackend {
         if (initializing.contains(id)) throw new Exception("relação em preparação");
         return contacts().getJSONObject(id);
     }
-    private void save() throws Exception { try { store.save(state); } catch (Exception e) { state = store.load(); throw e; } }
+    private void save() throws Exception {
+        try { store.save(state); }
+        catch (Exception e) {
+            // Rename may have succeeded before fsync failed. Reload the durable
+            // candidate and retry any retained queue without relying on UI polls.
+            state = store.load();
+            JSONObject all=state.optJSONObject("contacts");
+            if (all!=null) for (java.util.Iterator<String> it=all.keys();it.hasNext();) {
+                String id=it.next(); JSONObject c=all.optJSONObject(id);
+                if (c!=null && !initializing.contains(id) && hasPendingWork(c)) schedulePump(id);
+            }
+            throw e;
+        }
+    }
     private void syncPersistence() throws Exception { attachments.sync(); store.sync(); }
     private final java.util.Map<String, OpenPgp> keyrings = new java.util.HashMap<>();
     private synchronized OpenPgp pgp(String id) throws Exception {
@@ -135,6 +148,11 @@ public final class AndroidBackend implements PrivmsgBackend {
         for (java.util.Iterator<String> it = contacts().keys(); it.hasNext();) ids.add(it.next());
         ArtiBackend.registerKnownRelations(context, ids);
         transportRegistered = true;
+        // Restore listeners and queued work once, independent of UI polling.
+        for (String id : ids) {
+            JSONObject c = contacts().optJSONObject(id);
+            if (c != null && !c.optBoolean("blocked")) schedulePump(id);
+        }
     }
     @Override public JSONObject call(String action, JSONObject args) throws Exception {
         try {
@@ -171,7 +189,6 @@ public final class AndroidBackend implements PrivmsgBackend {
             String id=i.next(); JSONObject c=all.getJSONObject(id);
             if (initializing.contains(id)) continue;
             result.put(new JSONObject().put("id",id).put("alias",c.getString("alias")).put("state",contactState(id,c)));
-            if (!c.optBoolean("blocked")) schedulePump(id);
         }
         return okay().put("profile",state.optBoolean("profile",false)).put("contacts",result);
     }
@@ -205,6 +222,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             JSONObject body=new JSONObject().put("v",1).put("conversation",id).put("onion",connection.getOnion())
                 .put("fingerprint",fpr).put("token",c.getString("token")).put("expires",c.getLong("invite_expires"));
             JSONObject wrapper=new JSONObject().put("public_key",b64(g.exportPublic(fpr))).put("signed",b64(g.sign(bytes(body),fpr)));
+            schedulePump(id);
             return okay().put("invite","privmsg1:"+b64(bytes(wrapper)));
         } catch (Exception e) {
             JSONObject current=contacts().optJSONObject(id);
@@ -261,7 +279,6 @@ public final class AndroidBackend implements PrivmsgBackend {
 
     private JSONObject conversation(String id) throws Exception {
         JSONObject c=contact(id);
-        if (!c.optBoolean("blocked")) schedulePump(id);
         return okay().put("alias",c.getString("alias")).put("state",contactState(id,c))
             .put("local_fingerprint",c.optString("local_fpr","")).put("peer_fingerprint",c.optString("peer_fpr",""))
             .put("local_verified",c.optBoolean("local_verified")).put("peer_verified",c.optBoolean("peer_verified"))
@@ -352,12 +369,12 @@ public final class AndroidBackend implements PrivmsgBackend {
         save(); cleanupRotatedAttachments(rotated); schedulePump(id); return okay();
     }
     private JSONObject block(String id) throws Exception {
-        JSONObject c=contact(id); c.put("blocked",true); save();
+        JSONObject c=contact(id); c.put("blocked",true); save(); cancelPump(id);
         ArtiBackend connection=connections.remove(id); if (connection!=null) closeOutsideMonitor(connection::close);
         return okay();
     }
     private JSONObject end(String id) throws Exception {
-        contact(id).put("blocked",true); save();
+        contact(id).put("blocked",true); save(); cancelPump(id);
         closeAllConnections();
         try {
             keyrings.remove(id);
@@ -367,22 +384,84 @@ public final class AndroidBackend implements PrivmsgBackend {
             ended.put(id,now()+INVITE_AGE+300); contacts().remove(id); save(); sweepAttachments(); return okay();
         } finally { restartOtherConnections(id); }
     }
-    private final Set<String> pumping = new HashSet<>();
-    private final Set<String> pumpRequested = new HashSet<>();
-    private synchronized void schedulePump(final String id) {
-        if (!pumping.add(id)) { pumpRequested.add(id); return; }
-        Thread worker=new Thread(() -> {
-            try { pump(id); }
-            catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
-            catch(Exception ignored) { /* retain encrypted queue for retry */ }
-            finally { synchronized (AndroidBackend.this) {
-                pumping.remove(id);
-                // Coalesce requests arriving during an active run into one retry.
-                // Without a new request, a failed connection is not retried here.
-                if (pumpRequested.remove(id)) schedulePump(id);
-            } }
-        },"privmsg-delivery");
-        worker.setDaemon(true); worker.start();
+    // A timer only submits work; slow Tor/GPG calls never block the timer.
+    // One slot per relation coalesces concurrent wakeups and keeps retries bounded.
+    private static final java.util.concurrent.ScheduledThreadPoolExecutor DELIVERY_TIMER =
+        new java.util.concurrent.ScheduledThreadPoolExecutor(1, task -> {
+            Thread t = new Thread(task, "privmsg-delivery-timer"); t.setDaemon(true); return t;
+        });
+    private static final java.util.concurrent.ThreadPoolExecutor DELIVERY_WORKERS =
+        new java.util.concurrent.ThreadPoolExecutor(0, 16, 60, java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.SynchronousQueue<>(), task -> {
+                Thread t = new Thread(task, "privmsg-delivery"); t.setDaemon(true); return t;
+            });
+    static { DELIVERY_TIMER.setRemoveOnCancelPolicy(true); }
+    private static final long RETRY_MIN_MS = 5000, RETRY_MAX_MS = 300000;
+    private static final class PumpSlot {
+        java.util.concurrent.ScheduledFuture<?> timer;
+        boolean running, requested;
+        int failures;
+    }
+    private final java.util.Map<String, PumpSlot> delivery = new java.util.HashMap<>();
+
+    private synchronized void cancelPump(String id) {
+        PumpSlot slot = delivery.remove(id);
+        if (slot != null && slot.timer != null) slot.timer.cancel(false);
+    }
+    private synchronized void schedulePump(String id) {
+        JSONObject all=state.optJSONObject("contacts");
+        JSONObject c=all == null ? null : all.optJSONObject(id);
+        if (c == null || c.optBoolean("blocked") || c.optBoolean("key_changed")) return;
+        PumpSlot slot=delivery.get(id);
+        if (slot==null) { slot=new PumpSlot(); delivery.put(id,slot); }
+        slot.failures=0;
+        if (slot.running) { slot.requested=true; return; }
+        if (slot.timer!=null) slot.timer.cancel(false);
+        queuePump(id,slot,0);
+    }
+    // Caller holds this monitor. Stale callbacks cannot restart a blocked relation.
+    private void queuePump(String id, PumpSlot slot, long delay) {
+        slot.timer=DELIVERY_TIMER.schedule(() -> {
+            synchronized (AndroidBackend.this) {
+                if (delivery.get(id)!=slot || slot.running) return;
+                slot.timer=null; slot.running=true;
+                try { DELIVERY_WORKERS.execute(() -> runPump(id,slot)); }
+                catch (java.util.concurrent.RejectedExecutionException busy) {
+                    slot.running=false; queuePump(id,slot,RETRY_MIN_MS);
+                }
+            }
+        },delay,java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+    private void runPump(String id, PumpSlot slot) {
+        boolean failed=false;
+        try { pump(id); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); failed=true; }
+        catch (Exception retryLater) { failed=true; }
+        synchronized (this) {
+            if (delivery.get(id)!=slot) return;
+            slot.running=false;
+            JSONObject all=state.optJSONObject("contacts");
+            JSONObject c=all==null ? null : all.optJSONObject(id);
+            if (c==null || c.optBoolean("blocked") || c.optBoolean("key_changed")) { cancelPump(id); return; }
+            if (slot.requested) { slot.requested=false; slot.failures=0; queuePump(id,slot,0); return; }
+            boolean pendingWork=failed || hasPendingWork(c);
+            if (!pendingWork) { slot.failures=0; queuePump(id,slot,RETRY_MAX_MS); return; }
+            long base=Math.min(RETRY_MAX_MS, RETRY_MIN_MS << Math.min(slot.failures,6));
+            slot.failures=Math.min(slot.failures+1,6);
+            // Add jitter without retrying faster than the configured minimum.
+            long spread=Math.min(base/5,RETRY_MAX_MS-base);
+            long delay=base + java.util.concurrent.ThreadLocalRandom.current().nextLong(spread+1);
+            queuePump(id,slot,delay);
+        }
+    }
+    private boolean hasPendingWork(JSONObject c) {
+        if (c.has("pending_join") || c.optBoolean("local_verified") && !c.optBoolean("peer_notified")) return true;
+        JSONArray messages=c.optJSONArray("messages");
+        if (messages!=null) for(int i=0;i<messages.length();i++) {
+            JSONObject m=messages.optJSONObject(i);
+            if (m!=null && pending(m)) return true;
+        }
+        return false;
     }
     private void pump(String id) throws Exception {
         JSONObject c; ArtiBackend network;
@@ -451,76 +530,101 @@ public final class AndroidBackend implements PrivmsgBackend {
             }
         }
     }
-    private synchronized byte[] receive(String id,byte[] frame) throws Exception {
-        JSONObject c=contact(id); if(c.optBoolean("blocked")||c.optBoolean("key_changed")) throw new Exception("contato indisponível");
-        JSONObject packet=object(frame); String kind=packet.optString("kind"); OpenPgp g=pgp(id);
-        if("join".equals(kind)) {
-            boolean used=c.optBoolean("invite_used",true);
-            if(!used && (c.optLong("invite_expires")<=now() || c.optInt("attempts")>=8)) throw new Exception("convite indisponível");
-            if(!used) { c.put("attempts",c.optInt("attempts")+1); save(); }
-            byte[] incomingKey=un64(packet.getString("public_key"));
-            String presented=g.inspectPublic(incomingKey);
-            if (used && !c.getString("peer_fpr").equals(presented)) {
-                if (c.optInt("replacement_attempts") >= 8) throw new Exception("limite de tentativas");
-                c.put("replacement_attempts",c.optInt("replacement_attempts")+1); save();
-                g.importPublic(incomingKey,presented);
-                g.open(un64(packet.getString("payload")),presented,c.getString("local_fpr"),id,Collections.singleton("join"));
-                c.put("key_changed",true).put("local_verified",false).put("peer_verified",false); save();
-                throw new Exception("chave alterada");
-            }
-            String peer=g.importPublic(incomingKey,used ? c.getString("peer_fpr") : null);
-            JSONObject msg=g.open(un64(packet.getString("payload")),peer,c.getString("local_fpr"),id,Collections.singleton("join"));
-            String onion=msg.optString("onion");
-            if (used) {
-                if (c.optLong("invite_expires")<=now()) throw new Exception("convite expirado");
-                if(!c.optString("accepted_join_id").equals(msg.optString("id")) || !c.optString("peer_onion").equals(onion)) throw new Exception("convite já utilizado");
-            } else {
-                if(!c.getString("token").equals(msg.optString("token")) || !onion.matches("[a-z2-7]{56}\\.onion")) throw new Exception("convite inválido");
-                c.put("peer_fpr",peer).put("peer_onion",onion).put("invite_used",true).put("accepted_join_id",msg.getString("id")).remove("token"); save();
-            }
-            JSONObject ack=envelope(id,c,"joined").put("reference",msg.getString("id"));
-            syncPersistence();
-            return bytes(new JSONObject().put("payload",b64(g.seal(ack,c.getString("local_fpr"),peer))));
+    private byte[] receive(String id,byte[] frame) throws Exception {
+        JSONObject packet=object(frame);
+        String kind=packet.optString("kind");
+        // Joins mutate the relation keyring; they remain serialized until the
+        // separate invite authentication transition is implemented.
+        if("join".equals(kind)) return receiveJoin(id,packet);
+        if(!"message".equals(kind)) throw new Exception("mensagem inválida");
+        final String peer,local; final OpenPgp g;
+        synchronized(this) {
+            JSONObject c=contact(id);
+            if(c.optBoolean("blocked") || c.optBoolean("key_changed") || !c.has("peer_fpr")) throw new Exception("contato indisponível");
+            peer=c.getString("peer_fpr"); local=c.getString("local_fpr"); g=pgp(id);
         }
-        if(!"message".equals(kind) || !c.has("peer_fpr")) throw new Exception("mensagem inválida");
         Set<String> types=new HashSet<>(); types.add("confirm"); types.add("text"); types.add("attachment_part");
-        JSONObject msg=g.open(un64(packet.getString("payload")),c.getString("peer_fpr"),c.getString("local_fpr"),id,types);
+        // Verify expensive GnuPG work outside the state monitor.  No plaintext
+        // is committed until the currently pinned identity is checked again.
+        JSONObject msg=g.open(un64(packet.getString("payload")),peer,local,id,types);
         JSONObject reply;
-        if("confirm".equals(msg.getString("type"))) {
-            c.put("peer_verified",true); save();
-            reply=envelope(id,c,"confirm_ack").put("reference",msg.getString("id")).put("confirmed",c.optBoolean("local_verified"));
-        } else if("attachment_part".equals(msg.getString("type"))) {
-            expirePartialAttachments();
-            if(!c.optBoolean("local_verified") || !c.optBoolean("peer_verified")) throw new Exception("contato não verificado");
-            receiveAttachment(id,c,msg,now());
-            reply=envelope(id,c,"ack").put("reference",msg.getString("id"));
-        } else {
-            if(!c.optBoolean("local_verified") || !c.optBoolean("peer_verified")) throw new Exception("contato não verificado");
-            long created=msg.getLong("created"), expires=msg.getLong("expires"), time=now();
-            String text=msg.getString("text");
-            if(created>time+86400 || expires!=created+QUEUE_AGE || expires<=time || text.getBytes(StandardCharsets.UTF_8).length>12000) throw new Exception("mensagem inválida");
-            JSONObject seen=c.getJSONObject("seen"); String messageId=msg.getString("id");
-            String replyTo=replyReference(msg);
-            if(messageId.equals(replyTo)) throw new Exception("referência inválida");
-            pruneSeen(c,time);
-            if(!seen.has(messageId)) {
-                if(seen.length()>=20000) throw new Exception("limite de registros");
-                JSONArray history=c.getJSONArray("messages");
-                JSONObject received=new JSONObject().put("id",messageId).put("direction","in").put("text",text);
-                if(replyTo!=null) received.put("reply_to",replyTo);
-                boolean rotated=makeHistoryRoom(history);
-                history.put(received);
-                seen.put(messageId,time+DEDUP_AGE);
-                java.util.Iterator<String> it=seen.keys(); java.util.ArrayList<String> expired=new java.util.ArrayList<>();
-                while(it.hasNext()) { String k=it.next(); if(seen.optLong(k)<=time) expired.add(k); }
-                for(String k:expired) { seen.remove(k); JSONObject attachmentSeen=c.optJSONObject("attachment_seen"); if(attachmentSeen!=null) attachmentSeen.remove(k); }
-                save(); cleanupRotatedAttachments(rotated);
-                MessageNotifications.received(context);
+        synchronized(this) {
+            JSONObject c=contact(id);
+            if(c.optBoolean("blocked") || c.optBoolean("key_changed") || !peer.equals(c.optString("peer_fpr")) || !local.equals(c.optString("local_fpr"))) throw new Exception("contato indisponível");
+            if("confirm".equals(msg.getString("type"))) {
+                c.put("peer_verified",true); save();
+                reply=envelope(id,c,"confirm_ack").put("reference",msg.getString("id")).put("confirmed",c.optBoolean("local_verified"));
+            } else if("attachment_part".equals(msg.getString("type"))) {
+                expirePartialAttachments();
+                if(!c.optBoolean("local_verified") || !c.optBoolean("peer_verified")) throw new Exception("contato não verificado");
+                receiveAttachment(id,c,msg,now());
+                reply=envelope(id,c,"ack").put("reference",msg.getString("id"));
+            } else {
+                if(!c.optBoolean("local_verified") || !c.optBoolean("peer_verified")) throw new Exception("contato não verificado");
+                long created=msg.getLong("created"), expires=msg.getLong("expires"), time=now();
+                String text=msg.getString("text");
+                if(created>time+86400 || expires!=created+QUEUE_AGE || expires<=time || text.getBytes(StandardCharsets.UTF_8).length>12000) throw new Exception("mensagem inválida");
+                JSONObject seen=c.getJSONObject("seen"); String messageId=msg.getString("id");
+                String replyTo=replyReference(msg);
+                if(messageId.equals(replyTo)) throw new Exception("referência inválida");
+                pruneSeen(c,time);
+                if(!seen.has(messageId)) {
+                    if(seen.length()>=20000) throw new Exception("limite de registros");
+                    JSONArray history=c.getJSONArray("messages");
+                    JSONObject received=new JSONObject().put("id",messageId).put("direction","in").put("text",text);
+                    if(replyTo!=null) received.put("reply_to",replyTo);
+                    boolean rotated=makeHistoryRoom(history);
+                    history.put(received);
+                    seen.put(messageId,time+DEDUP_AGE);
+                    java.util.Iterator<String> it=seen.keys(); java.util.ArrayList<String> expired=new java.util.ArrayList<>();
+                    while(it.hasNext()) { String k=it.next(); if(seen.optLong(k)<=time) expired.add(k); }
+                    for(String k:expired) { seen.remove(k); JSONObject attachmentSeen=c.optJSONObject("attachment_seen"); if(attachmentSeen!=null) attachmentSeen.remove(k); }
+                    save(); cleanupRotatedAttachments(rotated);
+                    MessageNotifications.received(context);
+                }
+                reply=envelope(id,c,"ack").put("reference",messageId);
             }
-            reply=envelope(id,c,"ack").put("reference",messageId);
+            syncPersistence();
+            schedulePump(id);
         }
+        byte[] sealed=g.seal(reply,local,peer);
+        synchronized(this) {
+            JSONObject c=contact(id);
+            if(c.optBoolean("blocked") || c.optBoolean("key_changed") || !peer.equals(c.optString("peer_fpr")) || !local.equals(c.optString("local_fpr"))) throw new Exception("contato indisponível");
+            if(!"confirm".equals(msg.getString("type")) && (!c.optBoolean("local_verified") || !c.optBoolean("peer_verified"))) throw new Exception("contato não verificado");
+        }
+        return bytes(new JSONObject().put("payload",b64(sealed)));
+    }
+    private synchronized byte[] receiveJoin(String id,JSONObject packet) throws Exception {
+        JSONObject c=contact(id); if(c.optBoolean("blocked")||c.optBoolean("key_changed")) throw new Exception("contato indisponível");
+        OpenPgp g=pgp(id);
+        boolean used=c.optBoolean("invite_used",true);
+        if(!used && (c.optLong("invite_expires")<=now() || c.optInt("attempts")>=8)) throw new Exception("convite indisponível");
+        if(!used) { c.put("attempts",c.optInt("attempts")+1); save(); }
+        byte[] incomingKey=un64(packet.getString("public_key"));
+        String presented=g.inspectPublic(incomingKey);
+        if (used && !c.getString("peer_fpr").equals(presented)) {
+            if (c.optInt("replacement_attempts") >= 8) throw new Exception("limite de tentativas");
+            c.put("replacement_attempts",c.optInt("replacement_attempts")+1); save();
+            g.importPublic(incomingKey,presented);
+            g.open(un64(packet.getString("payload")),presented,c.getString("local_fpr"),id,Collections.singleton("join"));
+            c.put("key_changed",true).put("local_verified",false).put("peer_verified",false); save();
+            throw new Exception("chave alterada");
+        }
+        String peer=g.importPublic(incomingKey,used ? c.getString("peer_fpr") : null);
+        JSONObject msg=g.open(un64(packet.getString("payload")),peer,c.getString("local_fpr"),id,Collections.singleton("join"));
+        String onion=msg.optString("onion");
+        if (used) {
+            if (c.optLong("invite_expires")<=now()) throw new Exception("convite expirado");
+            if(!c.optString("accepted_join_id").equals(msg.optString("id")) || !c.optString("peer_onion").equals(onion)) throw new Exception("convite já utilizado");
+        } else {
+            if(!c.getString("token").equals(msg.optString("token")) || !onion.matches("[a-z2-7]{56}\\.onion")) throw new Exception("convite inválido");
+            c.put("peer_fpr",peer).put("peer_onion",onion).put("invite_used",true).put("accepted_join_id",msg.getString("id")).remove("token"); save();
+        }
+        JSONObject ack=envelope(id,c,"joined").put("reference",msg.getString("id"));
         syncPersistence();
-        return bytes(new JSONObject().put("payload",b64(g.seal(reply,c.getString("local_fpr"),c.getString("peer_fpr")))));
+        schedulePump(id);
+        return bytes(new JSONObject().put("payload",b64(g.seal(ack,c.getString("local_fpr"),peer))));
     }
     private static final int ATTACHMENT_LIMIT = 50 * 1024 * 1024;
     private static final long ATTACHMENT_TOTAL = 200L * 1024 * 1024;
