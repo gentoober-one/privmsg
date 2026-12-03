@@ -113,6 +113,7 @@ public final class SettingsActivity extends Activity {
         content.addView(captureCard, captureParams);
 
         setContentView(screen);
+        MainActivity.applyContentInsets(screen);
     }
 
     private RadioButton languageOption(String value) {

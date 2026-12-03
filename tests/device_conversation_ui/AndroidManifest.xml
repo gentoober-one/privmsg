@@ -2,6 +2,8 @@
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
   <application android:debuggable="true" android:allowBackup="false" android:label="Sonda de conversa" android:theme="@android:style/Theme.Material.NoActionBar">
     <activity android:name="one.gentoober.privmsg.MainActivity" android:exported="true" />
+    <activity android:name="one.gentoober.privmsg.SettingsActivity" android:exported="false" />
   </application>
   <instrumentation android:name="one.gentoober.privmsg.ConversationUiProbe" android:targetPackage="one.gentoober.conversationuitest" android:functionalTest="true" />
+  <instrumentation android:name="one.gentoober.privmsg.InsetsUiProbe" android:targetPackage="one.gentoober.conversationuitest" android:functionalTest="true" />
 </manifest>

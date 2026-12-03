@@ -213,6 +213,22 @@ public final class MainActivity extends Activity {
         if (conversation != null) { conversation = null; loadHome(); } else super.onBackPressed();
     }
     private int dp(int n) { return (int) (n * getResources().getDisplayMetrics().density + .5f); }
+    static void applyContentInsets(View content) {
+        // Android 15 enforces edge-to-edge for apps targeting API 35. Earlier
+        // releases already fit these windows inside the system bars.
+        if (Build.VERSION.SDK_INT < 35) return;
+        final int left = content.getPaddingLeft();
+        final int top = content.getPaddingTop();
+        final int right = content.getPaddingRight();
+        final int bottom = content.getPaddingBottom();
+        content.setOnApplyWindowInsetsListener((view, insets) -> {
+            android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            view.setPadding(left + safe.left, top + safe.top, right + safe.right, bottom + safe.bottom);
+            return WindowInsets.CONSUMED;
+        });
+        content.requestApplyInsets();
+    }
     private TextView text(String value, int size, int color, boolean bold) {
         TextView result = new TextView(this); result.setText(value); result.setTextSize(size); result.setTextColor(color);
         result.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
@@ -222,7 +238,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
         pageScroll = scroll;
         root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(22), dp(24), dp(22), dp(24));
-        scroll.addView(root); setContentView(scroll);
+        scroll.addView(root); setContentView(scroll); applyContentInsets(scroll);
         TextView top = text("PRIVMSG", 12, Color.rgb(140, 194, 255), true); root.addView(top);
         TextView title = text(heading, 27, FG, true); title.setPadding(0, dp(10), 0, dp(5)); root.addView(title);
         if (detail != null) { TextView subtitle = text(detail, 15, MUTED, false); subtitle.setPadding(0, 0, 0, dp(20)); root.addView(subtitle); }
@@ -381,7 +397,7 @@ public final class MainActivity extends Activity {
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL); screen.setBackgroundColor(BG);
         root = screen;
-        setContentView(screen); return screen;
+        setContentView(screen); applyContentInsets(screen); return screen;
     }
     private TextView action(String label, Runnable run) {
         TextView view = text(label, 15, FG, true); view.setGravity(Gravity.CENTER);
