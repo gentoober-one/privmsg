@@ -17,6 +17,8 @@ public final class SecureStore {
     static volatile String failPath;
     static volatile String lockedPath;
     static volatile boolean persistBeforeLockedFailure;
+    static volatile String failMigrationPath, failMigrationRelation;
+    static volatile boolean persistBeforeMigrationFailure;
     static final java.util.concurrent.CountDownLatch failure = new java.util.concurrent.CountDownLatch(1);
     public SecureStore(Context c) { path = c.getFilesDir().toString(); }
     public JSONObject load() throws Exception {
@@ -24,6 +26,15 @@ public final class SecureStore {
         return new JSONObject(files.getOrDefault(path, "{}"));
     }
     public void save(JSONObject state) throws Exception {
+        if(path.equals(failMigrationPath)) {
+            JSONObject contacts=state.optJSONObject("contacts");
+            JSONObject relation=contacts==null ? null : contacts.optJSONObject(failMigrationRelation);
+            if(relation!=null && relation.has("gpg_migration_pending") && !relation.optBoolean("gpg_migration_pending",true)) {
+                failMigrationPath=null;failMigrationRelation=null;
+                if(persistBeforeMigrationFailure) files.put(path,state.toString());
+                throw new java.io.IOException("synthetic migration commit failure");
+            }
+        }
         if (path.equals(lockedPath)) {
             if (persistBeforeLockedFailure) files.put(path,state.toString());
             throw new java.io.IOException("synthetic locked store");

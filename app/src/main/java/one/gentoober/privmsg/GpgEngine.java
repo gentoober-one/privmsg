@@ -91,6 +91,58 @@ public final class GpgEngine {
         finally { release(home, homeLock); }
     }
 
+    /** Passphrases go through a private FIFO; neither argv nor regular files carry them. */
+    public Result runWithPassphrase(List<String> args, byte[] input, int outputLimit, byte[] passphrase) throws IOException {
+        if (passphrase == null || passphrase.length > 128) throw new IOException("Senha indisponível");
+        for(byte b:passphrase) if (b == '\n' || b == '\r' || b == 0) throw new IOException("Senha inválida");
+        HomeLock homeLock = acquire(home);
+        File fifo=null;
+        final AtomicBoolean cancelled=new AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicReference<Throwable> writerError=new java.util.concurrent.atomic.AtomicReference<>();
+        Thread writer=null;
+        try {
+            File tmp=new File(home,"tmp");
+            if(!tmp.isDirectory() && !tmp.mkdir()) throw new IOException("Diretório temporário indisponível");
+            try { Os.chmod(tmp.getAbsolutePath(),0700); } catch(Exception e) { throw new IOException("Diretório temporário indisponível"); }
+            fifo=new File(tmp,"privmsg-pass-"+java.util.UUID.randomUUID().toString());
+            try { Os.mkfifo(fifo.getAbsolutePath(),0600); }
+            catch(android.system.ErrnoException e) { throw new IOException("Canal privado indisponível",e); }
+            final File channel=fifo;
+            writer=new Thread(() -> {
+                java.io.FileDescriptor fd=null;
+                byte[] line=java.util.Arrays.copyOf(passphrase,passphrase.length+1); line[line.length-1]='\n';
+                try {
+                    long end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
+                    while(!cancelled.get() && System.nanoTime()<end) {
+                        try { fd=Os.open(channel.getAbsolutePath(),android.system.OsConstants.O_WRONLY|android.system.OsConstants.O_NONBLOCK,0); break; }
+                        catch(android.system.ErrnoException e) {
+                            if(e.errno!=android.system.OsConstants.ENXIO) throw e;
+                            Thread.sleep(10);
+                        }
+                    }
+                    if(fd==null) { if(!cancelled.get()) throw new IOException("Canal privado indisponível"); return; }
+                    int off=0; while(off<line.length) off+=Os.write(fd,line,off,line.length-off);
+                } catch(Throwable e) { if(!cancelled.get()) writerError.set(e); }
+                finally { java.util.Arrays.fill(line,(byte)0); if(fd!=null) try { Os.close(fd); } catch(Exception ignored) {} }
+            },"gpg-passphrase-fifo");
+            writer.setDaemon(true);writer.start();
+            List<String> command=new ArrayList<>();
+            command.add("--pinentry-mode");command.add("loopback");command.add("--passphrase-file");command.add(fifo.getAbsolutePath());command.addAll(args);
+            Result result=runLocked(command,input,outputLimit);
+            try { writer.join(5000); } catch(InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("Operação interrompida",e); }
+            if(writer.isAlive() || writerError.get()!=null) throw new IOException("Canal privado indisponível");
+            return result;
+        } finally {
+            cancelled.set(true);
+            if(writer!=null && writer.isAlive()) {
+                writer.interrupt();
+                try { writer.join(5000); } catch(InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            try { if(fifo!=null) java.nio.file.Files.deleteIfExists(fifo.toPath()); }
+            finally { release(home,homeLock); }
+        }
+    }
+
     private static String lockPath(File home) {
         // O nome usa 128 bits do ID: IDs que colidem nesse prefixo compartilham o lock.
         return home.getAbsoluteFile().toPath().normalize().toString();
@@ -121,6 +173,121 @@ public final class GpgEngine {
     private static void release(File home, HomeLock entry) {
         entry.lock.unlock();
         unregister(lockPath(home), entry);
+    }
+
+    /** Called only after the passphrase and pending marker are durably saved.
+     * Retrying uses the same passphrase, including after a partial --passwd. */
+    void protectSecretKeys(String fpr,byte[] secret) throws IOException {
+        if(fpr==null || !fpr.matches("(?:[A-F0-9]{40}|[A-F0-9]{64})") || secret==null || secret.length!=43)
+            throw new IOException("Proteção de chave indisponível");
+        HomeLock lock=acquire(home);
+        try {
+            byte[] challenge="privmsg-key-protection-check".getBytes(StandardCharsets.US_ASCII);
+            Result encryption=runLocked(java.util.Arrays.asList("--trust-model","always","--recipient",fpr,"--encrypt"),challenge,65536);
+            if(encryption.exitCode!=0) throw new IOException("Chave pública indisponível");
+            byte[] encrypted=encryption.stdout;
+            Result listed=runLocked(java.util.Arrays.asList("--with-colons","--with-keygrip","--list-secret-keys",fpr),new byte[0],65536);
+            if(listed.exitCode!=0) throw new IOException("Chave secreta indisponível");
+            java.util.Set<String> grips=new java.util.HashSet<>();
+            for(String line:new String(listed.stdout,StandardCharsets.UTF_8).split("\\r?\\n")) {
+                String[] fields=line.split(":",-1);
+                if(fields.length>9 && "grp".equals(fields[0]) && fields[9].matches("[A-F0-9]{40}")) grips.add(fields[9]);
+            }
+            if(grips.size()<2) throw new IOException("Subchave indisponível");
+            File privateDir=new File(home,"private-keys-v1.d");
+            File[] temporary=privateDir.listFiles((directory,name)->name.endsWith(".key.tmp"));
+            if(temporary==null) throw new IOException("Chaveiro indisponível");
+            if(temporary.length!=0) {
+                // A stale GnuPG temporary can represent an interrupted write.
+                // Authenticate BOTH final keys first using either the journaled
+                // passphrase or the old empty passphrase, then remove only a
+                // known regular .tmp alongside its existing final key.
+                if(!keyOperationWorks(java.util.Arrays.asList("--local-user",fpr,"--sign"),challenge,null,secret)
+                   || !keyOperationWorks(java.util.Arrays.asList("--decrypt"),encrypted,challenge,secret))
+                    throw new IOException("Migração de chave requer recuperação");
+                for(File item:temporary) {
+                    String name=item.getName();
+                    String grip=name.length()==48 ? name.substring(0,40) : "";
+                    File original=new File(privateDir,grip+".key");
+                    if(!grips.contains(grip) || !name.equals(grip+".key.tmp")
+                        || !java.nio.file.Files.isRegularFile(item.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        || !java.nio.file.Files.isRegularFile(original.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                        throw new IOException("Migração de chave requer recuperação");
+                }
+                for(File item:temporary) java.nio.file.Files.delete(item.toPath());
+                DirectorySync.sync(privateDir);
+            }
+            // New keys already have this passphrase. Do not rewrite them with
+            // --passwd unless at least one of the final keys is still clear.
+            if(!allKeysProtected(privateDir,grips)) {
+                Result changed=runWithPassphrase(java.util.Arrays.asList("--passwd",fpr),new byte[0],65536,secret);
+                if(changed.exitCode!=0) throw new IOException("Alteração de senha indisponível");
+            }
+            if(!allKeysProtected(privateDir,grips)) throw new IOException("Chave ainda sem proteção");
+            byte[] wrong="privmsg-senha-incorreta".getBytes(StandardCharsets.US_ASCII);
+            stopAgent(home);
+            if(runWithPassphrase(java.util.Arrays.asList("--local-user",fpr,"--sign"),challenge,65536,wrong).exitCode==0) throw new IOException("Chave sem proteção");
+            stopAgent(home);
+            if(runWithPassphrase(java.util.Arrays.asList("--local-user",fpr,"--sign"),challenge,65536,secret).exitCode!=0) throw new IOException("Assinatura de verificação indisponível");
+            stopAgent(home);
+            if(runWithPassphrase(java.util.Arrays.asList("--decrypt"),encrypted,65536,wrong).exitCode==0) throw new IOException("Subchave sem proteção");
+            stopAgent(home);
+            Result opened=runWithPassphrase(java.util.Arrays.asList("--decrypt"),encrypted,65536,secret);
+            if(opened.exitCode!=0) throw new IOException("Decifragem de verificação indisponível");
+            if(!java.util.Arrays.equals(opened.stdout,challenge)) throw new IOException("Subchave indisponível");
+            for(String grip:grips) try(java.io.RandomAccessFile keyFile=new java.io.RandomAccessFile(new File(privateDir,grip+".key"),"rw")) { keyFile.getFD().sync(); }
+            DirectorySync.sync(privateDir);
+        } finally { release(home,lock); }
+    }
+
+    private boolean allKeysProtected(File privateDir,java.util.Set<String> grips) throws IOException {
+        boolean all=true;
+        for(String grip:grips) {
+            File keyFile=new File(privateDir,grip+".key");
+            if(!java.nio.file.Files.isRegularFile(keyFile.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS) || keyFile.length()<1 || keyFile.length()>1024*1024)
+                throw new IOException("Chave local inválida");
+            byte[] encoded=java.nio.file.Files.readAllBytes(keyFile.toPath());
+            try { if(!new String(encoded,StandardCharsets.US_ASCII).contains("protected-private-key")) all=false; }
+            finally { java.util.Arrays.fill(encoded,(byte)0); }
+        }
+        return all;
+    }
+
+    private boolean keyOperationWorks(List<String> args,byte[] input,byte[] expected,byte[] secret) throws IOException {
+        for(byte[] attempt:new byte[][]{secret,new byte[0]}) {
+            stopAgent(home);
+            Result result=runWithPassphrase(args,input,65536,attempt);
+            if(result.exitCode==0 && (expected==null || java.util.Arrays.equals(expected,result.stdout))) return true;
+        }
+        return false;
+    }
+
+    private static void stopAgent(File target) throws IOException {
+        File socketFile=new File(target,"S.gpg-agent");
+        boolean exists;
+        try { exists=android.system.OsConstants.S_ISSOCK(Os.lstat(socketFile.getAbsolutePath()).st_mode); }
+        catch(android.system.ErrnoException e) {
+            if(e.errno==android.system.OsConstants.ENOENT) return;
+            throw new IOException("Não foi possível consultar o agente",e);
+        }
+        if(!exists) throw new IOException("Agente inválido");
+        try(android.net.LocalSocket socket=new android.net.LocalSocket()) {
+            try { socket.connect(new android.net.LocalSocketAddress(socketFile.getAbsolutePath(),android.net.LocalSocketAddress.Namespace.FILESYSTEM)); }
+            catch(IOException e) {
+                if(SocketFailureClassifier.isAbsent(e.getMessage(),Os.strerror(android.system.OsConstants.ECONNREFUSED),Os.strerror(android.system.OsConstants.ENOENT))) return;
+                throw e;
+            }
+            socket.setSoTimeout(3000);
+            java.io.BufferedReader input=new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(),StandardCharsets.US_ASCII));
+            String greeting=input.readLine(); if(greeting==null || !greeting.startsWith("OK")) throw new IOException("Agente indisponível");
+            socket.getOutputStream().write("KILLAGENT\n".getBytes(StandardCharsets.US_ASCII));socket.getOutputStream().flush();
+            try { input.readLine(); } catch(IOException ignored) {}
+        }
+        long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+        while(socketFile.exists() && System.nanoTime()<until) {
+            try { Thread.sleep(20); } catch(InterruptedException e) { Thread.currentThread().interrupt();throw new IOException("Operação interrompida",e); }
+        }
+        if(socketFile.exists()) throw new IOException("Agente ainda ativo");
     }
 
     private Result runLocked(List<String> args, byte[] input, int outputLimit) throws IOException {

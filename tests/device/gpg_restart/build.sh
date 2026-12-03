@@ -9,7 +9,7 @@ TOOLS="$CACHE/sdk/android-15"
 WORK=$(mktemp -d /tmp/privmsg-gpg-restart-build-XXXXXXXX)
 mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/lib/arm64-v8a" dist
 cp app/src/main/jniLibs/arm64-v8a/*.so "$WORK/lib/arm64-v8a/"
-java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/classes" app/src/main/java/one/gentoober/privmsg/GpgEngine.java app/src/main/java/one/gentoober/privmsg/SocketFailureClassifier.java app/src/main/java/one/gentoober/privmsg/OpenPgp.java tests/device/gpg_restart/GpgRestartProbe.java
+java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/classes" app/src/main/java/one/gentoober/privmsg/GpgEngine.java app/src/main/java/one/gentoober/privmsg/DirectorySync.java app/src/main/java/one/gentoober/privmsg/SocketFailureClassifier.java app/src/main/java/one/gentoober/privmsg/OpenPgp.java tests/device/gpg_restart/GpgRestartProbe.java
 (cd "$WORK/classes" && zip -qr "$WORK/classes.jar" .)
 java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/classes.jar"
 "$TOOLS/aapt" package -f -M tests/device/gpg_restart/AndroidManifest.xml -I "$SDK" -F "$WORK/unsigned.apk"

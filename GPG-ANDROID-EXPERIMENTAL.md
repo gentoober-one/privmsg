@@ -15,3 +15,14 @@ As seguintes receitas Termux foram fixadas no commit `c5182db426c07f3c24cee70dd8
 - [libsqlite 3.54.1-2](https://github.com/termux/termux-packages/tree/c5182db426c07f3c24cee70dd8084c8baa6e8d97/packages/libsqlite), [readline 8.3.6](https://github.com/termux/termux-packages/tree/c5182db426c07f3c24cee70dd8084c8baa6e8d97/packages/readline), [libandroid-support 29-1](https://github.com/termux/termux-packages/tree/c5182db426c07f3c24cee70dd8084c8baa6e8d97/packages/libandroid-support), [ncurses 6.6.20260307+really6.5.20250830](https://github.com/termux/termux-packages/tree/c5182db426c07f3c24cee70dd8084c8baa6e8d97/packages/ncurses) e [zlib 1.4](https://github.com/termux/termux-packages/tree/c5182db426c07f3c24cee70dd8084c8baa6e8d97/packages/zlib).
 
 Os textos de licença, inclusive avisos adicionais de libgcrypt e libandroid-support/wcwidth, são copiados para `app/src/main/assets/licenses/gpg/` pelo script. Os ajustes locais `RUNPATH` e `DT_NEEDED` são realizados pelo próprio `prepare-gpg.sh`, que também registra as URLs e hashes dos pacotes binários.
+
+## Verificação de reprodução pendente
+
+Os hashes de `prepare-gpg.sh` identificam os `.deb` baixados, mas **não demonstram** que as receitas e fontes indicadas acima os produziram. O rebuild independente com NDK e a comparação de bytes ainda não foram realizados. O roteiro para concluir essa verificação é:
+
+1. Em ambiente isolado, conferir o commit fixado de `termux-packages`, guardar o estado das receitas, todos os patches e fontes referenciadas, e identificar o NDK, imagem de build, compiladores e dependências usados para os pacotes distribuídos.
+2. Usar o [procedimento de compilação do próprio Termux](https://github.com/termux/termux-packages/wiki/Building-packages) para compilar GnuPG e cada dependência ARM64 com as mesmas entradas, preservando logs e versões das ferramentas. Não substituir as instalações ou chaveiros existentes.
+3. Comparar os SHA-256 dos `.deb` reconstruídos com os fixados no script. Em caso de divergência, usar ferramentas de comparação de artefatos para investigar metadados e conteúdo; uma divergência não comprova correspondência.
+4. Extrair e comparar os executáveis e bibliotecas antes de `patchelf`; em seguida aplicar os ajustes locais registrados no script e comparar os arquivos efetivamente incluídos no APK. Registrar resultados, fontes correspondentes, avisos e hashes para cada versão.
+
+Até essa comparação ser concluída, trate o build como experimental e não como uma cadeia de origem comprovada. O inventário de Arti e do helper X25519 é uma tarefa separada, descrita em [docs/licencas-arti.md](docs/licencas-arti.md).

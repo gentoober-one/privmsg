@@ -20,7 +20,7 @@ if [ "${PRIVMSG_PROBE_X86:-0}" = 1 ]; then
   printf "%s\n" "ATENÇÃO: teste x86_64 não prova execução ARM64."
 fi
 java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/classes" \
-  app/src/main/java/one/gentoober/privmsg/GpgEngine.java app/src/main/java/one/gentoober/privmsg/SocketFailureClassifier.java app/src/main/java/one/gentoober/privmsg/OpenPgp.java tests/device/gpg/GpgProbe.java
+  app/src/main/java/one/gentoober/privmsg/GpgEngine.java app/src/main/java/one/gentoober/privmsg/DirectorySync.java app/src/main/java/one/gentoober/privmsg/SocketFailureClassifier.java app/src/main/java/one/gentoober/privmsg/OpenPgp.java tests/device/gpg/GpgProbe.java
 (cd "$WORK/classes" && zip -qr "$WORK/classes.jar" .)
 java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/classes.jar"
 "$TOOLS/aapt" package -f -M tests/device/gpg/AndroidManifest.xml -I "$SDK" -F "$WORK/unsigned.apk"

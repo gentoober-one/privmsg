@@ -7,6 +7,8 @@ public class GpgEngine {
   int processCount;
   public GpgEngine(String h) { home=h; new File(h).mkdirs(); new File(h).setReadable(false,false);new File(h).setReadable(true,true);new File(h).setWritable(false,false);new File(h).setWritable(true,true);new File(h).setExecutable(false,false);new File(h).setExecutable(true,true); }
   public static final class Result { public int exitCode; public byte[] stdout; public String status; }
+  public Result runWithPassphrase(List<String> args,byte[] input,int limit,byte[] secret) throws IOException { throw new IOException("não disponível nesta sonda"); }
+  void protectSecretKeys(String fingerprint,byte[] secret) throws IOException { throw new IOException("não disponível nesta sonda"); }
   public Result run(List<String> args, byte[] input, int limit) throws IOException {
     processCount++;
     List<String> command=new ArrayList<>(Arrays.asList("gpg","--homedir",home,"--no-options","--batch","--no-tty","--no-auto-key-retrieve","--auto-key-locate","clear","--status-fd","2","--max-output",Integer.toString(limit)));

@@ -46,6 +46,7 @@ public final class OpenPgp {
     private static final long MAX_CLOCK_SKEW_SECONDS = 30;
     private static final long KEY_CACHE_MILLIS = 5000;
     private final GpgEngine engine;
+    private volatile byte[] passphrase;
     private final LongSupplier wallClock;
     private final Map<String, CachedKey> validKeys = new HashMap<>();
     private static final class CachedKey {
@@ -83,6 +84,21 @@ public final class OpenPgp {
         if (r.exitCode != 0) throw failure();
         return r;
     }
+    private GpgEngine.Result runSensitive(byte[] data, int max, String... args) throws IOException {
+        byte[] secret=passphrase;
+        GpgEngine.Result r=secret==null ? engine.run(Arrays.asList(args),data,max)
+                : engine.runWithPassphrase(Arrays.asList(args),data,max,secret);
+        if(r.exitCode!=0) throw failure();
+        return r;
+    }
+    void setPassphrase(byte[] value) throws IOException {
+        if(value==null || value.length!=43) throw failure();
+        passphrase=Arrays.copyOf(value,value.length);
+    }
+    void protectSecretKeys(String fingerprint,byte[] value) throws IOException {
+        engine.protectSecretKeys(fingerprint(fingerprint),value);
+        setPassphrase(value);
+    }
     private static final byte[] EMPTY = new byte[0];
 
     public synchronized String generate() throws IOException {
@@ -95,7 +111,9 @@ public final class OpenPgp {
         byte[] random = new byte[16]; new java.security.SecureRandom().nextBytes(random);
         StringBuilder uid = new StringBuilder("Privado ");
         for (byte b : random) uid.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
-        GpgEngine.Result r = run(EMPTY, 65536, "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", uid.toString(), "ed25519", "sign", "1y");
+        GpgEngine.Result r = passphrase==null
+            ? run(EMPTY, 65536, "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", uid.toString(), "ed25519", "sign", "1y")
+            : runSensitive(EMPTY, 65536, "--quick-generate-key", uid.toString(), "ed25519", "sign", "1y");
         String fpr = null;
         for (String line : r.status.split("\\n")) {
             if (line.startsWith("[GNUPG:] KEY_CREATED ")) {
@@ -105,7 +123,8 @@ public final class OpenPgp {
             }
         }
         if (fpr == null) throw failure();
-        run(EMPTY, 65536, "--pinentry-mode", "loopback", "--passphrase", "", "--quick-add-key", fpr, "cv25519", "encrypt", "1y");
+        if(passphrase==null) run(EMPTY, 65536, "--pinentry-mode", "loopback", "--passphrase", "", "--quick-add-key", fpr, "cv25519", "encrypt", "1y");
+        else runSensitive(EMPTY,65536,"--quick-add-key",fpr,"cv25519","encrypt","1y");
         usable(fpr);
         return fpr;
     }
@@ -214,7 +233,7 @@ public final class OpenPgp {
     public String importPublic(byte[] key) throws IOException { return importPublic(key, null); }
     public byte[] sign(byte[] data, String sender) throws IOException {
         usable(sender); if (data == null || data.length > MAX_KEY) throw failure();
-        return run(data, MAX_CIPHER, "--local-user", sender, "--sign").stdout;
+        return runSensitive(data, MAX_CIPHER, "--local-user", sender, "--sign").stdout;
     }
     /** Unauthenticated inspection only. Never authorize anything from these bytes;
      * callers must import the key and call verifySigned before use. */
@@ -252,7 +271,7 @@ public final class OpenPgp {
         byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
         if (data.length > MAX_MESSAGE || (!"attachment_part".equals(payload.optString("type")) && data.length > 16384)) throw failure();
         usable(sender); usable(recipient);
-        return run(data, MAX_CIPHER, "--trust-model", "always", "--local-user", sender, "--recipient", recipient, "--sign", "--encrypt").stdout;
+        return runSensitive(data, MAX_CIPHER, "--trust-model", "always", "--local-user", sender, "--recipient", recipient, "--sign", "--encrypt").stdout;
     }
     public JSONObject open(byte[] ciphertext, String expectedSender, String expectedRecipient, String conversation, Set<String> allowedTypes) throws IOException {
         return open(ciphertext,expectedSender,expectedRecipient,conversation,allowedTypes,1);
@@ -262,7 +281,9 @@ public final class OpenPgp {
         // expired recipient primary key, so always check that key afresh.
         usable(expectedSender); usableFresh(expectedRecipient);
         if (ciphertext == null || ciphertext.length == 0 || ciphertext.length > MAX_CIPHER) throw failure();
-        GpgEngine.Result r = engine.run(Arrays.asList("--decrypt"), ciphertext, MAX_MESSAGE);
+        byte[] secret=passphrase;
+        GpgEngine.Result r = secret==null ? engine.run(Arrays.asList("--decrypt"), ciphertext, MAX_MESSAGE)
+                : engine.runWithPassphrase(Arrays.asList("--decrypt"), ciphertext, MAX_MESSAGE,secret);
         return validateOpened(r,expectedSender,expectedRecipient,conversation,allowedTypes,expectedVersion);
     }
 
@@ -291,7 +312,9 @@ public final class OpenPgp {
             if (engine.run(command, ownPublic, 65536).exitCode != 0 || engine.run(command, peerKey, 65536).exitCode != 0)
                 throw failure();
             command=new ArrayList<>(options); command.add("--decrypt");
-            GpgEngine.Result result=engine.run(command,ciphertext,MAX_MESSAGE);
+            byte[] secret=passphrase;
+            GpgEngine.Result result=secret==null ? engine.run(command,ciphertext,MAX_MESSAGE)
+                    : engine.runWithPassphrase(command,ciphertext,MAX_MESSAGE,secret);
             return validateOpened(result,peer,local,conversation,java.util.Collections.singleton("join"),expectedVersion);
         } finally {
             try { if(dir!=null) deleteJoinDirectory(dir); }

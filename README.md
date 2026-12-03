@@ -17,7 +17,22 @@ adb install dist/privmsg-android-experimental.apk
 
 A compilação inclui o helper X25519 de `tools/onion-auth`, com dependências fixadas em `Cargo.lock`. Para reutilizar um helper ARM64 já compilado durante testes, informe `PRIVMSG_ONION_AUTH_BIN=/caminho/para/helper` junto das variáveis do build. A autorização de cliente v2 permanece experimental; veja [suas limitações](docs/defesas-onion-arti.md).
 
-O APK gerado é assinado com uma chave local de **depuração**, criada em `build/debug.keystore`. Guarde essa chave em local privado se precisar atualizar sua própria instalação: um APK assinado por outra chave não atualiza o aplicativo instalado. Essa assinatura serve para desenvolvimento; não estabelece a identidade de um publicador e não é apropriada para uma publicação de produção. Para atualizar uma instalação de desenvolvimento existente, é possível informar a mesma chave com `PRIVMSG_ANDROID_KEYSTORE=/caminho/para/debug.keystore ./build.sh`; esse processo espera o alias e a senha de depuração definidos no script. A compilação não é reproduzível byte a byte.
+O APK gerado é assinado com uma chave local de **depuração**, criada em `build/debug.keystore`. Guarde essa chave em local privado se precisar atualizar sua própria instalação: um APK assinado por outra chave não atualiza o aplicativo instalado. Se a chave padrão estiver ausente, uma nova será criada e o APK resultante não atualizará a instalação assinada pela chave anterior. Essa assinatura serve para desenvolvimento; não estabelece a identidade de um publicador e não é apropriada para uma publicação de produção. Para atualizar uma instalação de desenvolvimento existente, é possível informar a mesma chave com `PRIVMSG_ANDROID_KEYSTORE=/caminho/para/debug.keystore ./build.sh`; esse processo espera o alias e a senha de depuração definidos no script. A compilação não é reproduzível byte a byte.
+
+Para assinar uma compilação **release**, forneça uma chave já existente fora desta árvore, seu alias e as duas senhas como variáveis de ambiente. O script não cria nem copia chave release. Por exemplo, em um shell Bash, leia as senhas sem imprimi-las na tela nem colocá-las na linha de comando:
+
+```sh
+read -rs -p 'Senha do keystore: ' PRIVMSG_RELEASE_STORE_PASS; printf '\n'
+read -rs -p 'Senha da chave: ' PRIVMSG_RELEASE_KEY_PASS; printf '\n'
+export PRIVMSG_RELEASE_STORE_PASS PRIVMSG_RELEASE_KEY_PASS
+PRIVMSG_ANDROID_BUILD_MODE=release \
+PRIVMSG_RELEASE_KEYSTORE=/caminho/externo/release.keystore \
+PRIVMSG_RELEASE_KEY_ALIAS=alias-existente \
+PRIVMSG_ANDROID_NDK=/caminho/para/android-ndk ./build.sh
+unset PRIVMSG_RELEASE_STORE_PASS PRIVMSG_RELEASE_KEY_PASS
+```
+
+Cada compilação release publica o APK e seu `.idsig` em um novo diretório sob `dist/releases/`; o build informa os caminhos. O par é verificado antes da publicação e as versões anteriores são preservadas. A publicação não garante durabilidade em caso de falta de energia. O arquivo `.idsig` contém a assinatura v4 para instalação incremental e deve acompanhar exatamente o APK correspondente. O APK também é assinado de forma compatível com sua versão mínima do Android; o modo debug gera seu próprio `.idsig`. Variáveis de ambiente podem ser acessíveis a processos com permissões suficientes, e a chave e suas cópias devem permanecer privadas. Uma release assinada com chave distinta **não atualiza** o aplicativo já instalado com a chave de depuração. Assinar não resolve a verificação de fontes nem as pendências de licença.
 
 O transporte Android usa Arti 2.9.0, com cliente e serviços onion, vanguards e supervisão do processo. O código antigo C Tor fica apenas nos testes de compatibilidade; o APK não inclui o processo C Tor e não faz fallback por IP. A coleta de avisos e as pendências de licenças estão em [docs/licencas-arti.md](docs/licencas-arti.md). Os executáveis GnuPG e suas bibliotecas vêm de pacotes Termux adaptados para Android; a correspondência exata entre receitas de código-fonte e binários ainda precisa ser resolvida antes da redistribuição. Consulte [GPG-ANDROID-EXPERIMENTAL.md](GPG-ANDROID-EXPERIMENTAL.md).
 
@@ -42,7 +57,9 @@ Para interromper a comunicação, abra a conversa e escolha **Bloquear contato**
 
 O aplicativo solicita ao teclado que não personalize o aprendizado nos campos de texto; teclados podem ignorar essa solicitação e ainda têm acesso ao que é digitado. As regras de extração excluem os dados do aplicativo de backup e transferência compatíveis com Android.
 
-Os contatos, o histórico e os fragmentos de anexos armazenados pelo aplicativo são cifrados usando o Android Keystore. O Arti mantém seu estado, cache e chaves onion em arquivos privados do aplicativo, sem criptografia adicional pelo Keystore. Relações criadas pelo Arti usam chaves em formato próprio; voltar à versão antiga pode torná-las inacessíveis, pois a conversão inversa não foi implementada. Uma cópia exportada fica sob as regras do local escolhido pelo usuário e pode não estar cifrada. Os nomes internos dos fragmentos usam identificadores aleatórios, mas a estrutura e os tamanhos aproximados dos arquivos ainda podem revelar quantos fragmentos pertencem a uma relação para quem inspecionar o armazenamento. As chaves privadas GnuPG, porém, não têm senha, e histórico e mensagens pendentes ainda não oferecem retenção configurável separada. Encerrar uma relação removeu seus dados e chaves no ensaio descrito abaixo, mas não garante exclusão física de backups, snapshots ou memória flash.
+Os contatos, o histórico e os fragmentos de anexos armazenados pelo aplicativo são cifrados usando o Android Keystore. Cada chave privada GnuPG nova é protegida por uma senha aleatória da relação, guardada no estado cifrado; relações antigas são migradas quando o chaveiro é usado. A senha é passada por um canal FIFO privado, sem argumento de linha de comando ou arquivo comum. Isso protege uma cópia isolada da pasta de chaves, mas um aparelho comprometido pode expor tanto as chaves quanto o estado que guarda as senhas. A migração registra sua senha antes de alterar as chaves e pode ser retomada após interrupção; voltar ao APK anterior não reverte a migração nem permite usar as chaves protegidas.
+
+O Arti mantém seu estado, cache e chaves onion em arquivos privados do aplicativo, sem criptografia adicional pelo Keystore. Relações criadas pelo Arti usam chaves em formato próprio; voltar à versão antiga pode torná-las inacessíveis, pois a conversão inversa não foi implementada. Uma cópia exportada fica sob as regras do local escolhido pelo usuário e pode não estar cifrada. Os nomes internos dos fragmentos usam identificadores aleatórios, mas a estrutura e os tamanhos aproximados dos arquivos ainda podem revelar quantos fragmentos pertencem a uma relação para quem inspecionar o armazenamento. Histórico e mensagens pendentes ainda não oferecem retenção configurável separada. Encerrar uma relação removeu seus dados e chaves no ensaio descrito abaixo, mas não garante exclusão física de backups, snapshots ou memória flash.
 
 Um aparelho comprometido pode expor conversas e chaves. O Tor dificulta identificar as pontas da conexão, mas não impede toda correlação de horários e volumes de tráfego. As assinaturas OpenPGP podem demonstrar autoria a terceiros. O uso convencional de OpenPGP não oferece sigilo futuro: a obtenção posterior de uma chave privada pode permitir decifrar mensagens antigas capturadas.
 
@@ -53,6 +70,7 @@ Os testes abaixo usam identidades sintéticas e GnuPG real no Linux. Também pre
 ```sh
 ./tests/openpgp/run.sh
 ./tests/backend/run.sh
+./tests/signing/run.sh
 ./tests/test-tor-host.sh
 ./tests/attachments/run.sh
 ./tests/tor_shutdown/test-dynamic.sh

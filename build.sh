@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 ROOT=$(pwd)
+"$ROOT/tools/sign-apk.sh" --validate
 CACHE=${PRIVMSG_ANDROID_CACHE:-/tmp/privmsg-android-build}
 mkdir -p "$CACHE" "$ROOT/build/classes" "$ROOT/build/dex" "$ROOT/dist"
 download() {
@@ -83,15 +84,14 @@ cp "$ROOT/docs/licencas-arti.md" "$WORK/assets/licenses/arti/INVENTARIO.md"
 (cd "$WORK/dex" && zip -q -u "$ROOT/build/unsigned.apk" classes.dex)
 (cd "$WORK" && zip -q -r "$ROOT/build/unsigned.apk" lib)
 "$TOOLS/zipalign" -f -p 4 "$ROOT/build/unsigned.apk" "$ROOT/build/aligned.apk"
-KEYSTORE=${PRIVMSG_ANDROID_KEYSTORE:-"$ROOT/build/debug.keystore"}
-if [ ! -f "$KEYSTORE" ]; then
-  if [ -n "${PRIVMSG_ANDROID_KEYSTORE:-}" ]; then
-    printf 'Keystore não encontrado: %s\n' "$KEYSTORE" >&2
-    exit 1
-  fi
-  keytool -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android -alias privmsg-debug -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=Privmsg experimental' -noprompt >/dev/null 2>&1
+if [ "${PRIVMSG_ANDROID_BUILD_MODE:-debug}" = release ]; then
+  APK="$ROOT/dist/privmsg-android-release.apk"
+else
+  APK="$ROOT/dist/privmsg-android-experimental.apk"
 fi
-"$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias privmsg-debug --ks-pass pass:android --key-pass pass:android --out "$ROOT/dist/privmsg-android-experimental.apk" "$ROOT/build/aligned.apk"
-"$TOOLS/apksigner" verify --verbose "$ROOT/dist/privmsg-android-experimental.apk"
-"$TOOLS/aapt" dump badging "$ROOT/dist/privmsg-android-experimental.apk"
-printf '\nAPK: %s\n' "$ROOT/dist/privmsg-android-experimental.apk"
+SIGN_RESULT=$("$ROOT/tools/sign-apk.sh" "$ROOT/build/aligned.apk" "$APK")
+printf '%s\n' "$SIGN_RESULT"
+APK=$(printf '%s\n' "$SIGN_RESULT" | sed -n 's/^APK_PUBLICADO=//p' | tail -1)
+[ -n "$APK" ] && [ -f "$APK" ] || { printf '%s\n' 'APK assinado indisponível.' >&2; exit 1; }
+"$TOOLS/aapt" dump badging "$APK"
+printf '\nAPK: %s\nAssinatura v4: %s.idsig\n' "$APK" "$APK"
