@@ -7,7 +7,8 @@ CACHE=${PRIVMSG_ANDROID_CACHE:-/tmp/privmsg-android-build}
 SDK="$CACHE/sdk/android-35/android.jar"
 TOOLS="$CACHE/sdk/android-15"
 [ -f "$SDK" ] && [ -f "$CACHE/ecj.jar" ] && [ -f "$CACHE/r8.jar" ] && [ -f "$CACHE/tor.aar" ] && [ -f "$CACHE/localbroadcast.aar" ] || { echo 'Execute ./build.sh antes deste teste.' >&2; exit 1; }
-[ -f "$ROOT/build/debug.keystore" ] || { echo 'Chave de teste indisponível.' >&2; exit 1; }
+KEYSTORE=${PRIVMSG_INSTRUMENT_KEYSTORE:-"$ROOT/build/debug.keystore"}
+[ -f "$KEYSTORE" ] || { echo 'Chave de teste indisponível.' >&2; exit 1; }
 ./prepare-gpg.sh
 WORK=$(mktemp -d /tmp/privmsg-instrument-build-XXXXXXXX)
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
@@ -30,6 +31,7 @@ java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$WORK/tor.jar:$
  app/src/main/java/one/gentoober/privmsg/OpenPgp.java app/src/main/java/one/gentoober/privmsg/GpgEngine.java \
  app/src/main/java/one/gentoober/privmsg/SecureStore.java app/src/main/java/one/gentoober/privmsg/OnionAddress.java app/src/main/java/one/gentoober/privmsg/TorBackend.java app/src/main/java/one/gentoober/privmsg/ArtiBackend.java \
  app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/DirectorySync.java app/src/main/java/one/gentoober/privmsg/SocketFailureClassifier.java \
+ app/src/main/java/one/gentoober/privmsg/VoiceRecording.java \
  tests/instrumentation/src/one/gentoober/privmsg/InstrumentProbe.java tests/instrumentation/src/one/gentoober/privmsg/FixtureProvider.java
 (cd "$WORK/classes" && zip -qr "$WORK/classes.jar" .)
 java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/classes.jar" "$WORK/tor.jar" "$WORK/localbroadcast.jar"
@@ -37,7 +39,7 @@ java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --out
 (cd "$WORK/dex" && zip -q -u "$WORK/unsigned.apk" classes.dex)
 (cd "$WORK" && zip -q -r "$WORK/unsigned.apk" lib)
 "$TOOLS/zipalign" -f -p 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"
-"$TOOLS/apksigner" sign --ks "$ROOT/build/debug.keystore" --ks-key-alias privmsg-debug --ks-pass pass:android --key-pass pass:android --out "$ROOT/dist/instrumentation-test-only.apk" "$WORK/aligned.apk"
+"$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias privmsg-debug --ks-pass pass:android --key-pass pass:android --out "$ROOT/dist/instrumentation-test-only.apk" "$WORK/aligned.apk"
 "$TOOLS/apksigner" verify "$ROOT/dist/instrumentation-test-only.apk"
 "$TOOLS/aapt" dump badging "$ROOT/dist/instrumentation-test-only.apk" | sed -n '1,4p'
 printf '%s\n' 'Sonda isolada compilada; nenhuma instalação ou execução foi realizada.'

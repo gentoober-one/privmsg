@@ -23,6 +23,13 @@ public final class InstrumentProbe extends Instrumentation {
     private static final String EXPECTED_PACKAGE = "one.gentoober.probe";
     private static final int MAX_FRAME = 256 * 1024;
     private String token;
+    // Synthetic deterministic PCM; no recording, contact, or real audio is used.
+    private static byte[] syntheticVoice(boolean distorted) {
+        byte[] samples = new byte[48000];
+        for (int i=0;i<samples.length;i++) samples[i]=(byte)(i*31+17);
+        try { return VoiceRecording.wav(samples,distorted); }
+        finally { Arrays.fill(samples,(byte)0); }
+    }
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         token = args == null ? null : args.getString("run_id");
@@ -79,6 +86,30 @@ public final class InstrumentProbe extends Instrumentation {
                         JSONObject response;
                         if ("quit".equals(action)) { response = new JSONObject().put("ok", true); running = false; }
                         else if ("fixture_status".equals(action)) response = new JSONObject().put("ok", true).put("video", FixtureProvider.videoResult());
+                        else if ("synthetic_send_voice".equals(action) || "synthetic_check_voice".equals(action)) {
+                            byte[] expected = null, received = null;
+                            try {
+                                JSONObject values=request.getJSONObject("args");
+                                String relation=values.getString("relation");
+                                if(!relation.matches("[a-f0-9]{64}")) throw new IllegalArgumentException();
+                                expected=syntheticVoice(values.getBoolean("distorted"));
+                                if("synthetic_send_voice".equals(action)) {
+                                    response=backend.call("send_voice",new JSONObject().put("relation",relation).put("audio",expected));
+                                } else {
+                                    String message=values.getString("message");
+                                    if(!message.matches("[a-f0-9]{64}")) throw new IllegalArgumentException();
+                                    JSONObject resultVoice=backend.call("preview_voice",new JSONObject().put("relation",relation).put("message",message));
+                                    Object raw=resultVoice.opt("audio");
+                                    if(!(raw instanceof byte[])) throw new IllegalStateException();
+                                    received=(byte[])raw;
+                                    response=new JSONObject().put("ok",true).put("matches",Arrays.equals(expected,received));
+                                }
+                            } catch(Exception invalid) { response=new JSONObject().put("ok",false).put("error",invalid.getClass().getSimpleName()); }
+                            finally {
+                                if(expected!=null) Arrays.fill(expected,(byte)0);
+                                if(received!=null) Arrays.fill(received,(byte)0);
+                            }
+                        }
                         else if ("synthetic_distinct_onions".equals(action)) {
                             try { response=syntheticDistinctOnions(backend,request.getJSONObject("args")); }
                             catch(Exception invalid) { response=new JSONObject().put("ok",false).put("error","IllegalStateException"); }

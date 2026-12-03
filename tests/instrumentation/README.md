@@ -23,6 +23,16 @@ python3 tests/instrumentation/galaxy_attachments.py --adb "$PWD/tools/adb-window
 
 O provedor Android, privado à sonda, gera bytes sintéticos e verifica a saída em memória. O peer Linux usa somente uma pasta temporária privada para dados sintéticos. As amostras têm os tipos `audio/ogg` e `video/mp4`, mas seus bytes são aleatórios: o ensaio verifica transporte e integridade, não a reprodução de mídia. O reinício e a eventual remoção afetam apenas o pacote de teste.
 
+Para testar as mensagens de voz WAV do aplicativo nos dois sentidos, com opções normal e grave, use:
+
+```sh
+python3 tests/instrumentation/galaxy_voice.py --adb "$PWD/tools/adb-windows" --serial SERIAL_DO_APARELHO --execute
+```
+
+O ensaio gera amostras sintéticas, chama `send_voice` no Android e verifica os bytes recebidos pelo Linux. Para o sentido inverso envia WAV pelo peer Linux e compara, dentro da sonda Android, os bytes retornados por `preview_voice`. A sonda não usa o microfone, não abre a interface nem opera o pacote principal. Os arquivos temporários no Linux contêm apenas amostras sintéticas. O driver se conecta diretamente ao encaminhamento ADB em `127.0.0.1`, que deve estar acessível no host; ele não usa PowerShell. Se o ADB Windows não conseguir ler o APK no filesystem do WSL, copie o APK de teste para um caminho temporário no C: e informe-o com `--apk`.
+
+Para assinar a sonda com uma chave de teste separada, defina `PRIVMSG_INSTRUMENT_KEYSTORE` para um keystore que tenha o alias `privmsg-debug` e senha de teste `android`; a chave do aplicativo principal não é necessária.
+
 Para testar respostas vinculadas nos dois sentidos e a persistência após reiniciar a sonda, execute:
 
 ```sh
