@@ -11,15 +11,21 @@ TOOLS="$CACHE/sdk/android-15"
 ./prepare-gpg.sh
 WORK=$(mktemp -d /tmp/privmsg-instrument-build-XXXXXXXX)
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
-mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/lib/arm64-v8a" "$ROOT/dist"
+mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/lib/arm64-v8a" "$WORK/backend-src/one/gentoober/privmsg" "$ROOT/dist"
+BACKEND_SOURCE=${PRIVMSG_INSTRUMENT_BACKEND_SOURCE:-"$ROOT/app/src/main/java/one/gentoober/privmsg/AndroidBackend.java"}
+cp "$BACKEND_SOURCE" "$WORK/backend-src/one/gentoober/privmsg/AndroidBackend.java"
 cp app/src/main/jniLibs/arm64-v8a/*.so "$WORK/lib/arm64-v8a/"
+ARTI=${PRIVMSG_ARTI_ANDROID_BIN:-"$ROOT/build/arti-android/libarti.so"}
+test -f "$ARTI" && test -f "$ROOT/build/arti-android/libarti-supervisor.so" || { echo 'Compile Arti e supervisor antes do teste.' >&2; exit 1; }
+cp "$ARTI" "$WORK/lib/arm64-v8a/libarti.so"
+cp "$ROOT/build/arti-android/libarti-supervisor.so" "$WORK/lib/arm64-v8a/libarti-supervisor.so"
 unzip -p "$CACHE/tor.aar" classes.jar > "$WORK/tor.jar"
 unzip -p "$CACHE/localbroadcast.aar" classes.jar > "$WORK/localbroadcast.jar"
 unzip -p "$CACHE/tor.aar" jni/arm64-v8a/libtor.so > "$WORK/lib/arm64-v8a/libtor.so"
 java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$WORK/tor.jar:$WORK/localbroadcast.jar" -d "$WORK/classes" \
- app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java tests/common/src/one/gentoober/privmsg/MessageNotifications.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java \
+ app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java tests/common/src/one/gentoober/privmsg/MessageNotifications.java "$WORK/backend-src/one/gentoober/privmsg/AndroidBackend.java" \
  app/src/main/java/one/gentoober/privmsg/OpenPgp.java app/src/main/java/one/gentoober/privmsg/GpgEngine.java \
- app/src/main/java/one/gentoober/privmsg/SecureStore.java app/src/main/java/one/gentoober/privmsg/TorBackend.java \
+ app/src/main/java/one/gentoober/privmsg/SecureStore.java app/src/main/java/one/gentoober/privmsg/TorBackend.java app/src/main/java/one/gentoober/privmsg/ArtiBackend.java \
  app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/DirectorySync.java app/src/main/java/one/gentoober/privmsg/SocketFailureClassifier.java \
  tests/instrumentation/src/one/gentoober/privmsg/InstrumentProbe.java tests/instrumentation/src/one/gentoober/privmsg/FixtureProvider.java
 (cd "$WORK/classes" && zip -qr "$WORK/classes.jar" .)

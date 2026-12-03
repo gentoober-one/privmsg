@@ -28,16 +28,49 @@ mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/lib/arm64-v8a"
 # GnuPG executables and dependencies are packaged as native ARM64 files.
 "$ROOT/prepare-gpg.sh"
 cp "$ROOT"/app/src/main/jniLibs/arm64-v8a/*.so "$WORK/lib/arm64-v8a/"
+# Arti and its process supervisor are separately built, pinned ARM64 programs.
+# Developers may provide an existing matching Arti binary when iterating.
+if [ -n "${PRIVMSG_ARTI_ANDROID_BIN:-}" ]; then
+  test -f "$PRIVMSG_ARTI_ANDROID_BIN"
+  cp "$PRIVMSG_ARTI_ANDROID_BIN" "$WORK/lib/arm64-v8a/libarti.so"
+  ARTI_NOTICES=${PRIVMSG_ARTI_LICENSE_INVENTORY:?Defina PRIVMSG_ARTI_LICENSE_INVENTORY para o inventário correspondente ao binário}
+else
+  "$ROOT/prepare-arti.sh"
+  cp "$ROOT/build/arti-android/libarti.so" "$WORK/lib/arm64-v8a/libarti.so"
+  ARTI_CACHE=${PRIVMSG_ARTI_CACHE:-"${XDG_CACHE_HOME:-$HOME/.cache}/privmsg-arti-android-build"}
+  ARTI_NOTICES="$WORK/arti-notices"
+  python3 "$ROOT/tools/arti-license-inventory.py" --cargo "${PRIVMSG_CARGO:-cargo}" \
+    --manifest "$ARTI_CACHE/source/arti-2.9.0/Cargo.toml" \
+    --crate-archive "$ARTI_CACHE/arti-2.9.0.crate" \
+    --binary "$WORK/lib/arm64-v8a/libarti.so" --output "$ARTI_NOTICES"
+fi
+# Match the collected license inventory to the exact packaged binary.
+test -f "$ARTI_NOTICES/arti-arm64.sha256"
+EXPECTED_ARTI=$(awk 'NR==1 {print $1}' "$ARTI_NOTICES/arti-arm64.sha256")
+ACTUAL_ARTI=$(sha256sum "$WORK/lib/arm64-v8a/libarti.so" | awk '{print $1}')
+[ "$EXPECTED_ARTI" = "$ACTUAL_ARTI" ] || { echo 'Inventário Arti não corresponde ao binário.' >&2; exit 1; }
+"$ROOT/prepare-arti-supervisor.sh"
+cp "$ROOT/build/arti-android/libarti-supervisor.so" "$WORK/lib/arm64-v8a/libarti-supervisor.so"
 unzip -p "$CACHE/tor.aar" classes.jar > "$WORK/tor.jar"
 unzip -p "$CACHE/localbroadcast.aar" classes.jar > "$WORK/localbroadcast.jar"
-unzip -p "$CACHE/tor.aar" jni/arm64-v8a/libtor.so > "$WORK/lib/arm64-v8a/libtor.so"
 # The Android platform stubs omit LambdaMetafactory; compile against the host JRE
 # plus android.jar, then desugar Java lambdas into DEX with D8.
-java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$WORK/tor.jar:$WORK/localbroadcast.jar" -d "$WORK/classes" "$ROOT"/app/src/main/java/one/gentoober/privmsg/*.java
-# D8 accepts class directories via zip archive. Include Tor and AndroidX classes.
+set --
+for source in "$ROOT"/app/src/main/java/one/gentoober/privmsg/*.java; do
+  # The old C Tor adapter remains in the repository for migration tests, but
+  # is not compiled or shipped in the Arti application.
+  [ "$(basename "$source")" = TorBackend.java ] || set -- "$@" "$source"
+done
+java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK" -d "$WORK/classes" "$@"
+# D8 accepts compiled class directories via zip archive.
 (cd "$WORK/classes" && zip -qr "$WORK/app-classes.jar" .)
-java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/app-classes.jar" "$WORK/tor.jar" "$WORK/localbroadcast.jar"
-"$TOOLS/aapt" package -f -M "$ROOT/app/src/main/AndroidManifest.xml" -I "$SDK" -A "$ROOT/app/src/main/assets" -S "$ROOT/app/src/main/res" -F "$ROOT/build/unsigned.apk"
+java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/app-classes.jar"
+mkdir -p "$WORK/assets/licenses/arti"
+cp -R "$ROOT/app/src/main/assets/." "$WORK/assets/"
+cp "$ARTI_NOTICES"/dependencias.tsv "$ARTI_NOTICES"/pendencias.tsv "$ARTI_NOTICES"/avisos-fontes.tar.gz "$ARTI_NOTICES"/*.sha256 "$WORK/assets/licenses/arti/"
+cp "$ROOT/tools/licenses/arti/"LICENSE-* "$WORK/assets/licenses/arti/"
+cp "$ROOT/docs/licencas-arti.md" "$WORK/assets/licenses/arti/INVENTARIO.md"
+"$TOOLS/aapt" package -f -M "$ROOT/app/src/main/AndroidManifest.xml" -I "$SDK" -A "$WORK/assets" -S "$ROOT/app/src/main/res" -F "$ROOT/build/unsigned.apk"
 (cd "$WORK/dex" && zip -q -u "$ROOT/build/unsigned.apk" classes.dex)
 (cd "$WORK" && zip -q -r "$ROOT/build/unsigned.apk" lib)
 "$TOOLS/zipalign" -f -p 4 "$ROOT/build/unsigned.apk" "$ROOT/build/aligned.apk"

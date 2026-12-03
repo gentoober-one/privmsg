@@ -32,6 +32,28 @@ public final class InstrumentProbe extends Instrumentation {
         }
         start();
     }
+    // Test-only boolean, executed solely in the verified isolated package.
+    // The private addresses themselves never leave the test process.
+    private static JSONObject syntheticDistinctOnions(AndroidBackend backend, JSONObject args) throws Exception {
+        String first=args.getString("first"), second=args.getString("second");
+        if(!first.matches("[a-f0-9]{64}") || !second.matches("[a-f0-9]{64}") || first.equals(second))
+            throw new IllegalArgumentException();
+        synchronized(backend) {
+            java.lang.reflect.Field field=AndroidBackend.class.getDeclaredField("connections");
+            field.setAccessible(true);
+            Object raw=field.get(backend);
+            if(!(raw instanceof java.util.Map)) throw new IllegalStateException();
+            java.util.Map<?,?> map=(java.util.Map<?,?>)raw;
+            Object a=map.get(first), b=map.get(second);
+            if(a==null || b==null) throw new IllegalStateException();
+            Object ah=a.getClass().getMethod("getOnion").invoke(a);
+            Object bh=b.getClass().getMethod("getOnion").invoke(b);
+            if(!(ah instanceof String) || !(bh instanceof String) ||
+                !((String)ah).matches("[a-z2-7]{55}d\\.onion") || !((String)bh).matches("[a-z2-7]{55}d\\.onion"))
+                throw new IllegalStateException();
+            return new JSONObject().put("ok",true).put("distinct",!ah.equals(bh));
+        }
+    }
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
@@ -57,6 +79,10 @@ public final class InstrumentProbe extends Instrumentation {
                         JSONObject response;
                         if ("quit".equals(action)) { response = new JSONObject().put("ok", true); running = false; }
                         else if ("fixture_status".equals(action)) response = new JSONObject().put("ok", true).put("video", FixtureProvider.videoResult());
+                        else if ("synthetic_distinct_onions".equals(action)) {
+                            try { response=syntheticDistinctOnions(backend,request.getJSONObject("args")); }
+                            catch(Exception invalid) { response=new JSONObject().put("ok",false).put("error","IllegalStateException"); }
+                        }
                         else if (!allowed.contains(action)) response = new JSONObject().put("ok", false).put("error", "ação recusada");
                         else {
                             try {

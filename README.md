@@ -4,20 +4,20 @@
 
 Converse individualmente e compartilhe arquivos usando serviços onion do Tor e mensagens OpenPGP assinadas e cifradas. O aplicativo não pede telefone, e-mail, nome civil ou cadastro. Cada relação tem suas próprias chaves e seu próprio endereço onion; os apelidos são locais. Este é um projeto separado, inspirado no [encmsg](https://github.com/gentoober-one/encmsg).
 
-**Esta versão é experimental e não passou por auditoria independente. Use apenas dados e mensagens de teste.** A conversa entre dois aparelhos Android ainda precisa ser verificada. Há limitações de proteção local e de distribuição dos componentes descritas abaixo.
+**Esta versão é experimental e não passou por auditoria independente. Use apenas dados e mensagens de teste.** A conversa entre dois aparelhos Android ainda precisa ser verificada. Há limitações de proteção local e de distribuição dos componentes descritas abaixo. O [estado do desenvolvimento e os testes pendentes](docs/estado-desenvolvimento.md) registram a integração Arti interrompida para continuidade posterior.
 
 ## Instalação para desenvolvimento
 
-O APK é destinado a Android 10 ou superior em aparelhos **arm64-v8a**. Para compilá-lo em Linux x86-64, instale Java, `keytool`, `curl`, `unzip`, `zip`, `sha256sum`, `dpkg-deb` e `patchelf`, além de `adb` caso queira instalar pelo USB. A compilação baixa as dependências verificando seus hashes, usa diretórios de trabalho próprios e não altera o SDK global nem o chaveiro GnuPG pessoal:
+O APK é destinado a Android 10 ou superior em aparelhos **arm64-v8a**. Para compilá-lo em Linux x86-64, instale Java, `keytool`, `curl`, `unzip`, `zip`, `sha256sum`, `dpkg-deb`, `patchelf`, Python 3.11 ou superior, um compilador Rust/Cargo com o alvo `aarch64-linux-android` e um Android NDK para Linux. Instale também `adb` para usar USB. O Arti 2.9.0 é compilado a partir do pacote oficial fixado por hash e seu `Cargo.lock`; a compilação usa diretórios próprios e não altera o SDK global nem o chaveiro GnuPG pessoal:
 
 ```sh
-./build.sh
+PRIVMSG_ANDROID_NDK=/caminho/para/android-ndk ./build.sh
 adb install dist/privmsg-android-experimental.apk
 ```
 
 O APK gerado é assinado com uma chave local de **depuração**, criada em `build/debug.keystore`. Guarde essa chave em local privado se precisar atualizar sua própria instalação: um APK assinado por outra chave não atualiza o aplicativo instalado. Essa assinatura serve para desenvolvimento; não estabelece a identidade de um publicador e não é apropriada para uma publicação de produção. Para atualizar uma instalação de desenvolvimento existente, é possível informar a mesma chave com `PRIVMSG_ANDROID_KEYSTORE=/caminho/para/debug.keystore ./build.sh`; esse processo espera o alias e a senha de depuração definidos no script. A compilação não é reproduzível byte a byte.
 
-Os executáveis GnuPG e suas bibliotecas vêm de pacotes Termux adaptados para Android; o Tor vem do Guardian Project. A correspondência exata entre receitas de código-fonte e binários GnuPG ainda não foi demonstrada e precisa ser resolvida antes da redistribuição. Consulte [GPG-ANDROID-EXPERIMENTAL.md](GPG-ANDROID-EXPERIMENTAL.md) e [TOR_ANDROID.md](TOR_ANDROID.md).
+O transporte Android usa Arti 2.9.0, com cliente e serviços onion, vanguards e supervisão do processo. O código antigo C Tor fica apenas nos testes de compatibilidade; o APK não inclui o processo C Tor e não faz fallback por IP. A coleta de avisos e as pendências de licenças estão em [docs/licencas-arti.md](docs/licencas-arti.md). Os executáveis GnuPG e suas bibliotecas vêm de pacotes Termux adaptados para Android; a correspondência exata entre receitas de código-fonte e binários ainda precisa ser resolvida antes da redistribuição. Consulte [GPG-ANDROID-EXPERIMENTAL.md](GPG-ANDROID-EXPERIMENTAL.md).
 
 ## Primeiro uso
 
@@ -38,7 +38,7 @@ Para interromper a comunicação, abra a conversa e escolha **Bloquear contato**
 
 ## Privacidade e limites
 
-O estado do aplicativo e os fragmentos de anexos armazenados pelo aplicativo são cifrados usando o Android Keystore. Uma cópia exportada fica sob as regras do local escolhido pelo usuário e pode não estar cifrada. Os nomes internos dos fragmentos usam identificadores aleatórios, mas a estrutura e os tamanhos aproximados dos arquivos ainda podem revelar quantos fragmentos pertencem a uma relação para quem inspecionar o armazenamento. As chaves privadas GnuPG, porém, não têm senha, e histórico e mensagens pendentes ainda não oferecem retenção configurável separada. Encerrar uma relação removeu seus dados e chaves no ensaio descrito abaixo, mas não garante exclusão física de backups, snapshots ou memória flash.
+Os contatos, o histórico e os fragmentos de anexos armazenados pelo aplicativo são cifrados usando o Android Keystore. O Arti mantém seu estado, cache e chaves onion em arquivos privados do aplicativo, sem criptografia adicional pelo Keystore. Relações criadas pelo Arti usam chaves em formato próprio; voltar à versão antiga pode torná-las inacessíveis, pois a conversão inversa não foi implementada. Uma cópia exportada fica sob as regras do local escolhido pelo usuário e pode não estar cifrada. Os nomes internos dos fragmentos usam identificadores aleatórios, mas a estrutura e os tamanhos aproximados dos arquivos ainda podem revelar quantos fragmentos pertencem a uma relação para quem inspecionar o armazenamento. As chaves privadas GnuPG, porém, não têm senha, e histórico e mensagens pendentes ainda não oferecem retenção configurável separada. Encerrar uma relação removeu seus dados e chaves no ensaio descrito abaixo, mas não garante exclusão física de backups, snapshots ou memória flash.
 
 Um aparelho comprometido pode expor conversas e chaves. O Tor dificulta identificar as pontas da conexão, mas não impede toda correlação de horários e volumes de tráfego. As assinaturas OpenPGP podem demonstrar autoria a terceiros. O uso convencional de OpenPGP não oferece sigilo futuro: a obtenção posterior de uma chave privada pode permitir decifrar mensagens antigas capturadas.
 
@@ -58,7 +58,7 @@ Os testes de backend simulam Android, Keystore e Tor; o teste SOCKS simula o pro
 
 Em um Samsung Galaxy S20 FE com Android 13, foram exercitados GnuPG ARM64, Keystore e um serviço onion real. Uma conversa sintética entre o Galaxy e um perfil Linux descartável verificou a comparação bilateral de fingerprints, mensagens nos dois sentidos, confirmação de entrega, perda de confirmação, reinício, reenvio com deduplicação e encerramento da relação. Na atualização com anexos, outro ensaio isolado no mesmo modelo trocou um áudio sintético do Android para o Linux e um vídeo sintético no sentido inverso, conferindo os bytes; o vídeo também passou por perda de recibo e reinício. As amostras usam bytes gerados, sem testar reprodução de mídia. Uma execução separada do teste host com dois processos Tor não conseguiu completar o convite no prazo, e a conexão mostrou grande variação de tempo. Outros modelos e o fluxo atualizado entre dois aparelhos Android ainda precisam de teste. As instruções e restrições do ensaio estão em [tests/device_peer/README.md](tests/device_peer/README.md).
 
-As decisões e o histórico técnico estão em [PORTABILIDADE.md](PORTABILIDADE.md) e [TOR_ANDROID.md](TOR_ANDROID.md); alguns trechos descrevem uma prévia anterior. A investigação e o teste isolado do Arti estão em [docs/arti-android.md](docs/arti-android.md); o aplicativo continua usando o Tor atual.
+As decisões e o histórico técnico estão em [PORTABILIDADE.md](PORTABILIDADE.md) e [TOR_ANDROID.md](TOR_ANDROID.md); alguns trechos descrevem uma prévia anterior. A investigação inicial e seus limites estão em [docs/arti-android.md](docs/arti-android.md), e os critérios da integração estão em [docs/arti-integracao-criterios.md](docs/arti-integracao-criterios.md).
 
 ## iOS
 

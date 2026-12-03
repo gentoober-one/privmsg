@@ -27,7 +27,7 @@ build_one() {
       tests/device/migration/current/MigrationProbe.java tests/common/src/one/gentoober/privmsg/MessageNotifications.java \
       app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java \
       app/src/main/java/one/gentoober/privmsg/OpenPgp.java app/src/main/java/one/gentoober/privmsg/GpgEngine.java \
-      app/src/main/java/one/gentoober/privmsg/SecureStore.java app/src/main/java/one/gentoober/privmsg/TorBackend.java \
+      app/src/main/java/one/gentoober/privmsg/SecureStore.java app/src/main/java/one/gentoober/privmsg/TorBackend.java app/src/main/java/one/gentoober/privmsg/ArtiBackend.java \
       app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/AttachmentFiles.java \
       app/src/main/java/one/gentoober/privmsg/DirectorySync.java app/src/main/java/one/gentoober/privmsg/SocketFailureClassifier.java
     classpath="$SDK"

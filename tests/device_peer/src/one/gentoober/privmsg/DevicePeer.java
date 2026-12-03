@@ -72,6 +72,13 @@ public final class DevicePeer {
                 } catch (Exception e) {
                     // Do not leak exception details, invitations, fingerprints or message text to logs.
                     response = new JSONObject().put("ok", false).put("error", e.getClass().getSimpleName());
+                    StringBuilder where = new StringBuilder();
+                    for (StackTraceElement frame : e.getStackTrace()) if (frame.getClassName().startsWith("one.gentoober.privmsg.")) {
+                        if (where.length() > 0) where.append("/");
+                        where.append(frame.getClassName().substring("one.gentoober.privmsg.".length())).append(":").append(frame.getLineNumber());
+                        if (where.length() > 160) break;
+                    }
+                    response.put("where", where.toString());
                 }
                 System.out.println(response.toString());
                 System.out.flush();

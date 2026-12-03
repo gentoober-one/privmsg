@@ -1,0 +1,12 @@
+# Integração Arti: critérios de aceitação
+
+O objetivo é substituir o transporte do PRIVMSG por Arti no Android ARM64 mantendo o protocolo OpenPGP, os contatos e os endereços onion. A validação começa com perfis sintéticos em pacotes e diretórios isolados. Uma versão experimental foi instalada no aparelho de desenvolvimento, mas nem todos os critérios foram concluídos; consulte [o estado do desenvolvimento](estado-desenvolvimento.md).
+
+* Uma identidade e um serviço onion v3 por relação, sem descoberta global. Um processo ou runtime compartilhado deve suportar pelo menos as 16 relações previstas, inclusive abrir e encerrar uma relação sem interromper as demais.
+* Apenas conexões onion via Tor: nomes `.onion` são enviados ao Tor sem resolução DNS local; não há fallback por IP ou tráfego direto para contatos. Listeners e portas de controle, se houver, permanecem em loopback e têm limites equivalentes aos atuais.
+* Reaproveitar identidades onion existentes deve preservar os 56 caracteres do endereço. As chaves antigas não podem ser apagadas ou sobrescritas durante teste e migração; erro deve deixar a relação recuperável e suspender o envio. Após encerramento explícito, dados de ambos os formatos associados à relação devem ser removidos, com as mesmas limitações de exclusão em memória flash.
+* Retomada após reinício do app, falha/rede indisponível e cancelamento durante inicialização; não pode haver dois runtimes escrevendo no mesmo estado ao mesmo tempo. A fila, os recibos autenticados e a deduplicação permanecem inalterados.
+* A biblioteca deve habilitar explicitamente serviços e clientes onion e as proteções de guardas/vanguards disponibilizadas pela versão usada; privacidade, segurança e opções do Arti devem ser verificadas contra a documentação e os testes da versão fixada. Não confiar em arquivos ou diretórios com permissões indevidas, e não registrar chaves, mensagens, convites ou endereços de contatos.
+* Antes de instalar no aparelho principal: testar chave sintética legada e seu endereço antes/depois, dois contatos simultâneos, mensagens em ambos os sentidos, perda de recibo, reenvio/reinício e queda de rede, além de abrir o app por atualização sobreposta com dados sintéticos e mesma assinatura. Validar na prática GnuPG e Arti no S20 FE, sem usar dados reais nos testes.
+
+O Arti pode apresentar limitações ou APIs instáveis na integração Android; não se presume melhora de velocidade ou paridade de segurança. A publicação e a criação do circuito são etapas sujeitas à variação da rede.

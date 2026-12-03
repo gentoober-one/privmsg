@@ -18,8 +18,9 @@ public final class AndroidBackend implements PrivmsgBackend {
     private final AttachmentStore attachments;
     private final SecureRandom random = new SecureRandom();
     private JSONObject state;
+    private boolean transportRegistered;
     private static final int MAX_CONTACTS = 16;
-    private final java.util.Map<String, TorBackend> connections = new java.util.HashMap<>();
+    private final java.util.Map<String, ArtiBackend> connections = new java.util.HashMap<>();
 
     public AndroidBackend(Context c) throws Exception {
         context = c;
@@ -56,20 +57,20 @@ public final class AndroidBackend implements PrivmsgBackend {
         return new JSONObject().put("v",1).put("conversation",id).put("sender",c.getString("local_fpr"))
                 .put("recipient",c.getString("peer_fpr")).put("type",type).put("id",randomId());
     }
-    private synchronized TorBackend activate(String id) throws Exception {
-        TorBackend existing = connections.get(id);
+    private synchronized ArtiBackend activate(String id) throws Exception {
+        ArtiBackend existing = connections.get(id);
         if (existing != null) {
             try { existing.getOnion(); return existing; }
             catch (java.io.IOException unavailable) { connections.remove(id); existing.close(); }
         }
-        TorBackend candidate = new TorBackend(context,id, data -> receive(id,data));
+        ArtiBackend candidate = new ArtiBackend(context,id, data -> receive(id,data));
         try { candidate.start(); connections.put(id, candidate); return candidate; }
         catch (Exception e) { candidate.close(); throw e; }
     }
     private void closeAllConnections() {
-        java.util.List<TorBackend> current = new java.util.ArrayList<>(connections.values());
+        java.util.List<ArtiBackend> current = new java.util.ArrayList<>(connections.values());
         connections.clear();
-        for (TorBackend connection : current) connection.close();
+        for (ArtiBackend connection : current) connection.close();
     }
     private void restartOtherConnections(String excluded) throws Exception {
         JSONObject all = contacts();
@@ -78,7 +79,17 @@ public final class AndroidBackend implements PrivmsgBackend {
             if (!other.equals(excluded) && !all.getJSONObject(other).optBoolean("blocked")) schedulePump(other);
         }
     }
+    // Called by the backend worker, never by Activity.onCreate: validating
+    // legacy onion identities can involve several native subprocesses.
+    private void ensureTransportRegistered() throws Exception {
+        if (transportRegistered) return;
+        java.util.ArrayList<String> ids = new java.util.ArrayList<>();
+        for (java.util.Iterator<String> it = contacts().keys(); it.hasNext();) ids.add(it.next());
+        ArtiBackend.registerKnownRelations(context, ids);
+        transportRegistered = true;
+    }
     @Override public synchronized JSONObject call(String action, JSONObject args) throws Exception {
+        ensureTransportRegistered();
         switch (action) {
             case "status": return status();
             case "create_profile": state.put("profile",true); save(); return okay();
@@ -100,14 +111,15 @@ public final class AndroidBackend implements PrivmsgBackend {
         JSONArray result = new JSONArray(); JSONObject all = contacts();
         for (java.util.Iterator<String> i = all.keys(); i.hasNext();) {
             String id=i.next(); JSONObject c=all.getJSONObject(id);
-            result.put(new JSONObject().put("id",id).put("alias",c.getString("alias")).put("state",contactState(c)));
+            result.put(new JSONObject().put("id",id).put("alias",c.getString("alias")).put("state",contactState(id,c)));
             if (!c.optBoolean("blocked")) schedulePump(id);
         }
         return okay().put("profile",state.optBoolean("profile",false)).put("contacts",result);
     }
-    private String contactState(JSONObject c) {
+    private String contactState(String id,JSONObject c) {
         if (c.optBoolean("blocked")) return "blocked";
         if (c.optBoolean("key_changed")) return "key_changed";
+        if (ArtiBackend.identityUnavailable(id)) return "identity_unavailable";
         if (!c.optBoolean("local_verified")) return "pending";
         if (!c.optBoolean("peer_verified")) return "awaiting_peer";
         return "waiting";
@@ -123,7 +135,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         JSONObject c=fresh(label).put("local_fpr",fpr).put("token",randomId()).put("invite_expires",now()+INVITE_AGE).put("invite_used",false);
         contacts().put(id,c); save();
         try {
-            TorBackend connection = activate(id);
+            ArtiBackend connection = activate(id);
             JSONObject body=new JSONObject().put("v",1).put("conversation",id).put("onion",connection.getOnion())
                 .put("fingerprint",fpr).put("token",c.getString("token")).put("expires",c.getLong("invite_expires"));
             JSONObject wrapper=new JSONObject().put("public_key",b64(g.exportPublic(fpr))).put("signed",b64(g.sign(bytes(body),fpr)));
@@ -131,7 +143,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         } catch (Exception e) {
             c.put("blocked",true); save();
             closeAllConnections();
-            try { GpgEngine.deleteRelation(context,id); TorBackend.deleteRelation(context,id); contacts().remove(id); save(); }
+            try { GpgEngine.deleteRelation(context,id); ArtiBackend.deleteRelation(context,id); contacts().remove(id); save(); }
             catch(Exception cleanup) { /* Keep blocked state for explicit cleanup. */ }
             finally { restartOtherConnections(id); }
             throw e;
@@ -159,7 +171,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             !body.optString("token").matches("[a-f0-9]{64}") || !body.optString("onion").matches("[a-z2-7]{56}\\.onion")) throw new Exception("convite inválido");
         String local=g.generate(); c=fresh(label).put("local_fpr",local).put("peer_fpr",peer).put("peer_onion",body.getString("onion"));
         contacts().put(id,c); save();
-            TorBackend connection = activate(id);
+            ArtiBackend connection = activate(id);
             JSONObject join=envelope(id,c,"join").put("token",body.getString("token")).put("onion",connection.getOnion());
             byte[] cipher=g.seal(join,local,peer);
             JSONObject packet=new JSONObject().put("kind","join").put("public_key",b64(g.exportPublic(local))).put("payload",b64(cipher));
@@ -168,7 +180,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         } catch (Exception e) {
             if (c != null) { c.put("blocked",true); save(); }
             closeAllConnections();
-            try { GpgEngine.deleteRelation(context,id); TorBackend.deleteRelation(context,id); contacts().remove(id); save(); }
+            try { GpgEngine.deleteRelation(context,id); ArtiBackend.deleteRelation(context,id); contacts().remove(id); save(); }
             catch(Exception cleanup) { /* Keep blocked state for explicit cleanup. */ }
             finally { restartOtherConnections(id); }
             throw e;
@@ -178,7 +190,7 @@ public final class AndroidBackend implements PrivmsgBackend {
     private JSONObject conversation(String id) throws Exception {
         JSONObject c=contact(id);
         if (!c.optBoolean("blocked")) schedulePump(id);
-        return okay().put("alias",c.getString("alias")).put("state",contactState(c))
+        return okay().put("alias",c.getString("alias")).put("state",contactState(id,c))
             .put("local_fingerprint",c.optString("local_fpr","")).put("peer_fingerprint",c.optString("peer_fpr",""))
             .put("local_verified",c.optBoolean("local_verified")).put("peer_verified",c.optBoolean("peer_verified"))
             .put("messages",c.getJSONArray("messages"));
@@ -217,7 +229,7 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     private JSONObject block(String id) throws Exception {
         JSONObject c=contact(id); c.put("blocked",true); save();
-        TorBackend connection=connections.remove(id); if (connection!=null) connection.close();
+        ArtiBackend connection=connections.remove(id); if (connection!=null) connection.close();
         return okay();
     }
     private JSONObject end(String id) throws Exception {
@@ -225,7 +237,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         closeAllConnections();
         try {
             GpgEngine.deleteRelation(context,id);
-            TorBackend.deleteRelation(context,id);
+            ArtiBackend.deleteRelation(context,id);
             JSONObject ended=state.optJSONObject("ended"); if(ended==null){ ended=new JSONObject(); state.put("ended",ended); }
             ended.put(id,now()+INVITE_AGE+300); contacts().remove(id); save(); sweepAttachments(); return okay();
         } finally { restartOtherConnections(id); }
@@ -247,7 +259,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         worker.setDaemon(true); worker.start();
     }
     private void pump(String id) throws Exception {
-        JSONObject c; TorBackend network;
+        JSONObject c; ArtiBackend network;
         synchronized (this) {
             c=contact(id);
             if(c.optBoolean("blocked") || c.optBoolean("key_changed")) return;
@@ -479,7 +491,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         }
         throw new Exception("arquivo indisponível");
     }
-    private void sendAttachmentPart(String id, JSONObject c, JSONObject m, OpenPgp g, TorBackend network) throws Exception {
+    private void sendAttachmentPart(String id, JSONObject c, JSONObject m, OpenPgp g, ArtiBackend network) throws Exception {
         long size=m.getLong("size"); int count=partCount(size); JSONArray ids=m.getJSONArray("part_ids");
         if(ids.length()!=count) throw new Exception("fila inválida");
         int part=m.getInt("next_part");

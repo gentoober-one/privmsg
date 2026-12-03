@@ -1,4 +1,6 @@
-# Integração Tor Android experimental
+# Integração Tor Android experimental — versão anterior
+
+O texto abaixo registra o transporte C Tor usado até a versão 0.6 e os respectivos testes históricos. A partir da integração em desenvolvimento, o aplicativo usa `ArtiBackend`; o adaptador `TorBackend` permanece no repositório apenas para testes e a biblioteca C Tor não é incluída no APK. Consulte [docs/arti-integracao-criterios.md](docs/arti-integracao-criterios.md).
 
 O código `TorBackend` usa `tor-android` 0.4.9.17.1 do Guardian Project, inclui `libtor.so` ARM64 e se liga ao `TorService` local. O aplicativo aguarda o bootstrap do Tor e a criação do endereço antes de anunciar conexão. A identidade onion é mantida em um diretório privado por relação; o transporte compartilha um processo Tor entre relações ativas e configura para cada relação um serviço onion e um listener próprios. Acrescentar uma relação não exige reiniciar o Tor já inicializado, embora a publicação onion ainda dependa da rede. O serviço só está disponível enquanto o aplicativo mantiver a conexão ativa. O Android pode interromper o aplicativo em segundo plano.
 

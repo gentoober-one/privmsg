@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 TEMP=$(mktemp -d /tmp/privmsg-pgp-test-XXXXXX)
 cleanup() {
-  for dir in "$TEMP/a" "$TEMP/b" "$TEMP/c" "$TEMP/scratch" "$TEMP/expired" "$TEMP/short" "$TEMP/inspection"; do
+  for dir in "$TEMP/a" "$TEMP/b" "$TEMP/c" "$TEMP/scratch" "$TEMP/expired" "$TEMP/short" "$TEMP/inspection" "$TEMP/future" "$TEMP/far-future"; do
     [ ! -d "$dir" ] || gpgconf --homedir "$dir" --kill gpg-agent >/dev/null 2>&1 || true
   done
   rm -rf -- "$TEMP"

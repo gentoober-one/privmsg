@@ -66,6 +66,36 @@ public class OpenPgpTest {
         GpgEngine scratch = new GpgEngine(root.resolve("scratch").toString());
         byte[] signedJson = a.sign(json, af);
         check(Arrays.equals(json, OpenPgp.peekSigned(scratch, signedJson)));
+        // A synthetic peer clock is ahead by a few seconds: wait for the real
+        // clock and ask GnuPG to validate again, never override its time checks.
+        GpgEngine future = new GpgEngine(root.resolve("future").toString());
+        long futureTime = System.currentTimeMillis() / 1000L + 6;
+        future.fakeTime = Long.toString(futureTime);
+        GpgEngine.Result made = future.run(Arrays.asList("--pinentry-mode", "loopback", "--passphrase", "",
+                "--quick-generate-key", "Relogio Sintetico", "ed25519", "sign", "1y"), new byte[0], 65536);
+        check(made.exitCode == 0);
+        String futureFpr = null;
+        for (String line : made.status.split("\n")) if (line.startsWith("[GNUPG:] KEY_CREATED ")) futureFpr = line.split(" +")[3];
+        check(futureFpr != null);
+        check(future.run(Arrays.asList("--pinentry-mode", "loopback", "--passphrase", "", "--quick-add-key", futureFpr, "cv25519", "encrypt", "1y"), new byte[0], 65536).exitCode == 0);
+        byte[] futureKey = future.run(Arrays.asList("--export", futureFpr), new byte[0], 65536).stdout;
+        byte[] futureSignature = future.run(Arrays.asList("--local-user", futureFpr, "--sign"), "synthetic".getBytes(StandardCharsets.UTF_8), 65536).stdout;
+        check(futureKey.length > 0 && futureSignature.length > 0);
+        long beforeWait = System.nanoTime();
+        check(futureFpr.equals(inspection.importPublic(futureKey)));
+        check(java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - beforeWait) < 15);
+        check(Arrays.equals(inspection.verifySigned(futureSignature, futureFpr), "synthetic".getBytes(StandardCharsets.UTF_8)));
+        // A far-future key is rejected immediately rather than holding the UI.
+        GpgEngine farFuture = new GpgEngine(root.resolve("far-future").toString());
+        farFuture.fakeTime = Long.toString(System.currentTimeMillis() / 1000L + 120);
+        GpgEngine.Result farMade = farFuture.run(Arrays.asList("--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", "Futuro Sintetico", "ed25519", "sign", "1y"), new byte[0], 65536);
+        check(farMade.exitCode == 0);
+        byte[] farKey = farFuture.run(Arrays.asList("--export"), new byte[0], 65536).stdout;
+        check(farKey.length > 0);
+        beforeWait = System.nanoTime();
+        reject(() -> inspection.inspectPublic(farKey));
+        check(java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - beforeWait) < 5);
+        System.out.println("OK: pequeno desvio de relógio aguardado e revalidado; futuro excessivo recusado");
         GpgEngine expired = new GpgEngine(root.resolve("expired").toString());
         GpgEngine.Result expiredCreate = expired.run(Arrays.asList("--faked-system-time", "1600000000",
                 "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key",

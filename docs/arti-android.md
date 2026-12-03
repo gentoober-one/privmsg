@@ -1,5 +1,7 @@
 # Investigação do Arti para Android
 
+> Registro da investigação anterior à integração. O transporte agora é implementado por `ArtiBackend`; consulte [os critérios da integração](arti-integracao-criterios.md) e os testes específicos para o estado atual.
+
 O [Arti](https://arti.torproject.org/) é uma implementação do Tor em Rust. O [FAQ oficial](https://arti.torproject.org/FAQs/) informa suporte a clientes e serviços onion; a [matriz de funcionalidades](https://tpo.pages.torproject.net/onion-services/ecosystem/dev/implementations/) compara recursos e aponta a migração de chaves de C Tor como experimental. Algumas páginas da documentação oficial apresentam informações de épocas diferentes. A configuração de exemplo incluída no pacote Arti 2.9.0 ainda alerta sobre proteções de privacidade pendentes para serviços onion; o experimento abaixo usa somente identidades sintéticas.
 
 O [guia oficial para Android](https://arti.torproject.org/integrating-arti/custom-wrappers/android/) documenta o alvo ARM64, mas descreve integração própria via Rust/JNI e APIs que podem mudar. O aplicativo atual usa TorService, controle Tor e reconfiguração dinâmica de serviços; trocar a implementação requer substituir esse ciclo de vida, preservar o isolamento das relações, tratar parada/reconexão e verificar que cada relação mantém seu endereço onion. Arti pode ler chaves C Tor e dispõe de migração, mas é necessário testar com cópias descartáveis antes de tocar em identidades existentes. Não foi feita nenhuma migração real nem alteração no transporte do aplicativo.
@@ -8,7 +10,7 @@ Não há evidência de que Arti seja necessariamente mais rápido para este apli
 
 ## Experimento isolado
 
-Em dezembro de 2026 foi iniciada uma compilação Linux do pacote `arti` 2.9.0 de crates.io, com `--locked` e o recurso `onion-service-service`. O plano do ensaio é usar um proxy C Tor aquecido e identidades onion sintéticas, medindo o tempo de identidade local e o tempo até a primeira resposta dos serviços C Tor e Arti em processos separados. As conexões enviam o nome onion ao SOCKS, sem DNS de destino local. O ensaio não usa contatos, chaves ou armazenamento do aplicativo nem faz medições Android. Cada amostra é sujeita à variabilidade da rede e não comprova desempenho geral.
+Em dezembro de 2026 foi compilado no Linux o pacote `arti` 2.9.0 de crates.io, com `--locked` e o recurso `onion-service-service`. O ensaio usou um proxy C Tor aquecido e identidades onion sintéticas, e mediu o tempo de identidade local e o tempo até a primeira resposta dos serviços C Tor e Arti em processos separados. As conexões enviam o nome onion ao SOCKS, sem DNS de destino local. O ensaio não usa contatos, chaves ou armazenamento do aplicativo nem faz medições Android. Cada amostra é sujeita à variabilidade da rede e não comprova desempenho geral.
 
 A compilação e seus diretórios temporários foram isolados em `/home/gentoober/.cache/privmsg-arti-bench-20261202`; o `/tmp` não foi usado para os artefatos da compilação. A primeira tentativa de link falhou porque a instalação não tinha o arquivo de desenvolvimento `libsqlite3.so`; foi criado um link para a biblioteca existente somente no diretório do ensaio, sem modificar a instalação global. Os comandos e o roteiro experimental ficaram nesse diretório desta máquina; não integram a distribuição do aplicativo.
 

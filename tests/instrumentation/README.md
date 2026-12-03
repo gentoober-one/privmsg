@@ -1,6 +1,6 @@
 # Sonda isolada sem interface
 
-Esta sonda compila as classes atuais `AndroidBackend`, `OpenPgp`, `GpgEngine`, `SecureStore` e `TorBackend` e as bibliotecas ARM64 em um aplicativo de teste distinto, `one.gentoober.probe`. A instrumentação aponta para **esse próprio pacote**, com UID, chave Keystore, diretórios privados e serviço Tor próprios. Ela não tem `sharedUserId` e não instrumenta, para, limpa, substitui nem desinstala `one.gentoober.privmsg`. A confirmação do pacote separado também é exigida no código antes de abrir o backend.
+Esta sonda compila as classes atuais `AndroidBackend`, `OpenPgp`, `GpgEngine`, `SecureStore` e `ArtiBackend` (e inclui `TorBackend` para testes de compatibilidade) e as bibliotecas ARM64 em um aplicativo de teste distinto, `one.gentoober.probe`. A instrumentação aponta para **esse próprio pacote**, com UID, chave Keystore, diretórios privados e serviço Tor próprios. Ela não tem `sharedUserId` e não instrumenta, para, limpa, substitui nem desinstala `one.gentoober.privmsg`. A confirmação do pacote separado também é exigida no código antes de abrir o backend.
 
 O teste exige ADB no Windows, wrapper `tools/adb-windows`, PowerShell e um peer Linux descartável iniciado por `tests/device_peer/run.sh`. Ele valida convite sintético, comparação de fingerprints completas, confirmação bilateral, duas mensagens e respectivos recibos autenticados através de dois serviços onion reais. O socket de controle existe apenas durante o teste, é local e tem nome e autenticação aleatórios. Somente dados sintéticos são usados; convites, fingerprints e textos transitam em memória e não são impressos. O token e os dados sintéticos passam brevemente por argumentos de processos ADB/PowerShell.
 
@@ -30,3 +30,31 @@ python3 tests/instrumentation/galaxy_reply.py --adb "$PWD/tools/adb-windows" --s
 ```
 
 O roteiro usa apenas mensagens sintéticas, confirma as duas fingerprints, compara os IDs e as referências e remove a sonda ao terminar. Não automatiza a interface visual; o gesto e a rolagem são exercitados pela sonda descrita em `tests/notifications/README.md`.
+
+## Atualização de uma relação C Tor para Arti
+
+`galaxy_upgrade_arti.py` instala uma sonda antiga com a cópia de `AndroidBackend` da v0.6, cria uma relação sintética com um par Linux por Tor real e troca uma mensagem. Em seguida, encerra somente a sonda e instala por cima uma sonda com o backend Arti, sem limpar dados; verifica contato, fingerprints e histórico e tenta mensagens nos dois sentidos usando a mesma relação. A entrega Linux → Android é a evidência de que o onion anunciado antes da atualização continua utilizável.
+
+O teste requer os dois APKs de sonda assinados pela mesma chave de teste. Compile-os sequencialmente, fora de outros builds que alterem `dist/instrumentation-test-only.apk`:
+
+```sh
+PRIVMSG_INSTRUMENT_BACKEND_SOURCE="$PWD/tests/instrumentation/fixtures/AndroidBackend-v0.6.java.txt" ./tests/instrumentation/build.sh
+cp dist/instrumentation-test-only.apk dist/instrumentation-legacy-test-only.apk
+./tests/instrumentation/build.sh
+cp dist/instrumentation-test-only.apk dist/instrumentation-arti-test-only.apk
+python3 tests/instrumentation/galaxy_upgrade_arti.py --adb "$PWD/tools/adb-windows" --serial SERIAL_DO_APARELHO --execute
+```
+
+Informe `PRIVMSG_ARTI_ANDROID_BIN` durante os builds se o binário ARM64 estiver fora do local padrão; o supervisor também deve estar compilado. O roteiro confirma que `one.gentoober.probe` estava ausente antes de instalar e remove somente esse pacote, nunca o aplicativo principal. Todo conteúdo e todas as identidades do ensaio são sintéticos.
+
+Em uma execução no Galaxy S20 FE, a troca inicial com C Tor, a instalação sobreposta, a preservação dos dados sintéticos e o envio Arti Android → Linux passaram. A etapa Linux → Android ao onion antigo permaneceu sem confirmação até o ensaio ser interrompido a pedido para liberar o aparelho; não houve erro explícito nem timeout; portanto, **essa execução não comprovou o recebimento no endereço legado após a atualização**. Uma consulta independente ao onion também foi interrompida sem resultado. A sonda foi removida e os processos de teste foram encerrados.
+
+Para verificar dois contatos simultâneos com Arti no Android e dois perfis C Tor Linux descartáveis, compile a sonda atual e execute:
+
+```sh
+python3 tests/instrumentation/galaxy_multi_arti.py --adb "$PWD/tools/adb-windows" --serial SERIAL_DO_APARELHO --execute
+```
+
+O teste cria dois convites novos, confirma as fingerprints de cada relação e verifica por booleano na sonda que os onions ativos são distintos. Troca mensagens e recibos autenticados nos dois sentidos com cada contato, confere a separação dos históricos e repete após reiniciar a sonda. Os contatos e mensagens são sintéticos; o script preserva o pacote principal e remove somente o aplicativo de instrumentação que instalou.
+
+Em uma execução no S20 FE, o primeiro contato trocou mensagens nos dois sentidos, mas o segundo convite foi recusado pelo GnuPG do peer Linux, que considerou inválida a chave recém-criada. O relógio Android estava cerca de quatro segundos adiantado; um teste GnuPG separado reproduziu validade `i` para chave sintética com data futura. A sonda passou a esperar o relógio do peer alcançar o timestamp antes de aceitar o convite, sem relaxar a validação. A repetição foi interrompida antes de verificar o segundo contato para liberar o aparelho; portanto essa hipótese e a conversa completa com dois contatos continuam sem confirmação final.

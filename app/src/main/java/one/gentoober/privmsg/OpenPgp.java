@@ -17,6 +17,7 @@ import java.util.Set;
 /** Envelope OpenPGP; nunca retorna plaintext antes de validar assinatura e contexto. */
 public final class OpenPgp {
     private static final int MAX_KEY = 65536, MAX_MESSAGE = 400 * 1024, MAX_CIPHER = 512 * 1024;
+    private static final long MAX_CLOCK_SKEW_SECONDS = 30;
     private final GpgEngine engine;
     public OpenPgp(GpgEngine engine) { if (engine == null) throw new IllegalArgumentException(); this.engine = engine; }
     private static IOException failure() { return new IOException("Operação OpenPGP recusada"); }
@@ -52,7 +53,7 @@ public final class OpenPgp {
         return fpr;
     }
     private static final class KeyInfo {
-        String fpr, validity, expires;
+        String fpr, validity, created, expires;
     }
     private static List<KeyInfo> parseKeys(byte[] output, boolean rejectSecrets) throws IOException {
         List<KeyInfo> keys = new ArrayList<>(); KeyInfo pending = null;
@@ -63,7 +64,7 @@ public final class OpenPgp {
             if (rejectSecrets && (fields[0].equals("sec") || fields[0].equals("ssb"))) throw failure();
             if (fields[0].equals("pub")) {
                 if (fields.length < 7) throw failure();
-                pending = new KeyInfo(); pending.validity = fields[1]; pending.expires = fields[6]; keys.add(pending);
+                pending = new KeyInfo(); pending.validity = fields[1]; pending.created = fields[5]; pending.expires = fields[6]; keys.add(pending);
             } else if (fields[0].equals("fpr") && pending != null && pending.fpr == null) {
                 if (fields.length < 10) throw failure(); pending.fpr = fingerprint(fields[9]);
             }
@@ -94,11 +95,30 @@ public final class OpenPgp {
     /** Valida uma única chave pública sem alterar o chaveiro. */
     public String inspectPublic(byte[] key) throws IOException {
         if (key == null || key.length == 0 || key.length > MAX_KEY) throw failure();
-        GpgEngine.Result inspect = run(key, MAX_KEY, "--with-colons", "--fixed-list-mode", "--import-options", "show-only", "--dry-run", "--import");
-        List<KeyInfo> keys = parseKeys(inspect.stdout, true);
-        if (keys.size() != 1) throw failure();
-        KeyInfo info = keys.get(0); checkKey(info);
-        return info.fpr;
+        // GnuPG marks a freshly created key invalid when the sender's clock is
+        // slightly ahead. Wait only for a strictly bounded future creation time,
+        // then run GnuPG's inspection again; never accept validity "i" itself.
+        final long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(MAX_CLOCK_SKEW_SECONDS);
+        while (true) {
+            GpgEngine.Result inspect = run(key, MAX_KEY, "--with-colons", "--fixed-list-mode", "--import-options", "show-only", "--dry-run", "--import");
+            List<KeyInfo> keys = parseKeys(inspect.stdout, true);
+            if (keys.size() != 1) throw failure();
+            KeyInfo info = keys.get(0);
+            if ("i".equals(info.validity) && info.created != null && info.created.matches("[0-9]{1,12}")) {
+                long created;
+                try { created = Long.parseLong(info.created); } catch (NumberFormatException bad) { throw failure(); }
+                long difference = created - System.currentTimeMillis() / 1000L;
+                long remaining = deadline - System.nanoTime();
+                if (difference > 0 && difference <= MAX_CLOCK_SKEW_SECONDS && remaining > 0) {
+                    long desired = java.util.concurrent.TimeUnit.SECONDS.toNanos(difference) + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(1500);
+                    try { java.util.concurrent.TimeUnit.NANOSECONDS.sleep(Math.min(desired, remaining)); }
+                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IOException("Operação OpenPGP interrompida", interrupted); }
+                    continue;
+                }
+            }
+            checkKey(info);
+            return info.fpr;
+        }
     }
     /** expected may be null only for a new, unverified relation; compare and pin after independent verification. */
     public String importPublic(byte[] key, String expected) throws IOException {

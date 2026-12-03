@@ -449,13 +449,15 @@ public final class MainActivity extends Activity {
         currentConversation = value;
         boolean confirmed = value.optBoolean("local_verified", false) && value.optBoolean("peer_verified", false);
         String state = value.optString("state", "pending");
-        if (state.equals("key_changed") || state.equals("blocked") || state.equals("pending")) confirmed = false;
+        if (state.equals("key_changed") || state.equals("blocked") || state.equals("pending") || state.equals("identity_unavailable")) confirmed = false;
         stateLabel.setText(state.equals("key_changed")
                 ? "Chave alterada. Encerre a relação e crie um novo convite para comparar as novas fingerprints."
+                : state.equals("identity_unavailable")
+                ? "Identidade onion indisponível. Reinicie o aplicativo; se persistir, encerre a relação e crie outro convite."
                 : displayState(state));
         sendButton.setEnabled(confirmed);
         attachButton.setEnabled(confirmed);
-        verifyButton.setEnabled(!state.equals("blocked") && !state.equals("key_changed") && !value.optBoolean("local_verified", false));
+        verifyButton.setEnabled(!state.equals("blocked") && !state.equals("key_changed") && !state.equals("identity_unavailable") && !value.optBoolean("local_verified", false));
         final ScrollView scroll = pageScroll;
         // Preserve a reader's position during polling. Entering a chat and
         // sending a message explicitly request a scroll after layout.
@@ -538,6 +540,7 @@ public final class MainActivity extends Activity {
             case "delivered": return "Entregue";
             case "expired": return "Prazo de entrega expirado";
             case "key_changed": return "Chave alterada";
+            case "identity_unavailable": return "Identidade onion indisponível";
             case "blocked": return "Bloqueado";
             case "awaiting_peer": return "Aguardando confirmação do contato";
             default: return "Pendente de verificação";
