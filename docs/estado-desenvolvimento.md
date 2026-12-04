@@ -1,5 +1,9 @@
 # Estado do desenvolvimento — 3 de dezembro de 2026
 
+## Nova bateria em dois Androids — pendente de teste físico
+
+O [roteiro manual para dois Androids](ROTEIRO-TESTE-DOIS-ANDROIDS.md) está preparado para execução pelos testadores. Nenhum celular físico foi utilizado na execução automatizada desta etapa. A queixa de áudio pendente permanece aberta até que o cenário seja testado nos aparelhos, com resultado e condições registrados no roteiro; sucesso de testes sintéticos não confirma sua resolução.
+
 ## Revisão local dos convites e da interface — 3 de dezembro de 2026
 
 As alterações locais foram compiladas para arm64, assinadas com a chave de desenvolvimento existente e instaladas sobre o aplicativo no S20 FE sem limpar seus dados. O SHA-256 do APK instalado corresponde ao do APK compilado. No Linux, testes com GnuPG real e transporte simulado verificaram convites e QR v1/v2/v3, incluindo QR girado e texto encaminhado com quebras. Uma falha de leitura em QR girado foi reproduzida e corrigida com tentativas de rotação após a primeira leitura. A normalização também recebeu teste para texto após convite sem padding. A execução real do Arti no Linux trocou quadros entre dois serviços onion.

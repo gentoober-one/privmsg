@@ -1,0 +1,114 @@
+# Roteiro manual — PRIVMSG em dois Androids
+
+**Estado: pendente de teste físico.** Este documento é um roteiro para os testadores; os campos abaixo ainda não são resultados. A queixa de áudios que permanecem pendentes não está considerada resolvida pelos testes automatizados.
+
+## Antes de começar
+
+- Use dois celulares Android, chamados **A** e **B**, com internet e a mesma versão do PRIVMSG. A versão de referência publicada é **0.7.9-experimental**; confira em **Configurações do Android → Apps → Privmsg**. Se usarem outro APK, registrem sua versão nos dois aparelhos.
+- Usem apelidos, textos, gravações e arquivos **fictícios**, sem dados pessoais. O teste usa relações novas: preservem contatos e conversas existentes e não apaguem dados do aplicativo.
+- Criem **uma relação Tor e outra Nostr**: o transporte é escolhido ao criar a relação e não pode ser trocado em uma conversa já criada. Para a etapa principal, deixem os dois aplicativos abertos e conectados.
+- Compartilhem convites apenas entre os dois testadores. Não incluam o conteúdo do convite, o QR, fingerprints completas, chaves, mensagens reais, áudios ou endereços IP no relatório. Não confirmem fingerprints automaticamente: comparem-nas presencialmente ou por outro canal independente.
+- Registrem duração e estados observados. Para diagnóstico, aguardem até cinco minutos nas etapas de entrega e anotem a situação; esse tempo **não é uma garantia nem um prazo máximo do aplicativo**. Se não concluir, marquem **Falhou** ou **Inconclusivo** conforme o que foi observado, sem afirmar que foi entregue.
+- Em cada linha, usem **Passou / Falhou / Não testado / Inconclusivo** e preencham “Observado” com tempo, estado exibido e erro genérico, sem segredos. Se necessário, anexem somente capturas de dados fictícios, com consentimento de ambos.
+
+### Registro do ensaio
+
+| Campo | Preencher |
+|---|---|
+| Data e hora | ______________________________ |
+| Responsáveis pelo ensaio | ______________________________ |
+| Aparelho A: modelo e Android | ______________________________ |
+| Aparelho B: modelo e Android | ______________________________ |
+| Versão do PRIVMSG em A / B | ______________________________ / ______________________________ |
+| APK utilizado e origem | ______________________________ |
+| Rede de A / B: Wi-Fi ou móvel | ______________________________ / ______________________________ |
+| Notificações e conexão em segundo plano: ativadas em A / B? | ______________________________ / ______________________________ |
+
+## 1. Criar relações e confirmar identidade
+
+Para cada modo, comecem com um convite novo. Não reutilizem uma relação Tor para o ensaio Nostr.
+
+1. Em A, se necessário, criem um perfil. Toquem em **+ → Criar convite**; preencham **Nome do chat** e **Apelido** com valores fictícios. Selecionem **Tor (padrão)** para a primeira relação e criem o convite.
+2. Em A, escolham **Mostrar QR**. Em B, abram **+ → Aceitar convite → Escanear QR**, permitam a câmera e apontem para o QR de A. Confiram que o campo foi preenchido; em B informem um apelido fictício e aceitem. Se o app informar que o convite não cabe em um único QR, registrem o resultado como indisponível e usem **Copiar** ou **Compartilhar** por canal privado para continuar, sem salvar o convite no relatório.
+3. Aguardem o aceite chegar. Nos dois aparelhos, toquem em **Verificar / Comparar fingerprints**. Confirmem que a fingerprint “sua” de A é igual à fingerprint do contato em B, e vice-versa. Só então confirmem nos dois aparelhos. A simples leitura do QR do convite **não substitui** essa comparação.
+4. Repitam com um convite novo selecionando **Nostr**. Leiam o aviso sobre o relay e confirmem a escolha em B. O relay pode observar IP e metadados e pode guardar cópias; o teste não comprova sua exclusão.
+
+| Caso | Resultado esperado | Resultado | Observado / tempo |
+|---|---|---|---|
+| 1.1 Tor: criar e aceitar relação | Convite aceito; os dois lados chegam à comparação de fingerprints. | __________ | ______________________________ |
+| 1.2 QR físico Tor | Câmera de B lê o QR de A e preenche o convite; ou registra indisponibilidade do QR sem impedir cópia. | __________ | ______________________________ |
+| 1.3 Tor: comparar e confirmar | As duas comparações coincidem; após as duas confirmações a conversa é liberada. | __________ | ______________________________ |
+| 1.4 Nostr: criar, aceitar e verificar | Aviso do relay é apresentado; após comparação bilateral, conversa é liberada. | __________ | ______________________________ |
+| 1.5 Uso repetido no mesmo B | Tentar aceitar novamente o convite já adicionado apresenta mensagem específica, sem criar outra conversa. | __________ | ______________________________ |
+
+## 2. Texto, fila, resposta, edição e vistos
+
+Em cada relação, mantenham A e B abertos, enviem uma frase fictícia de A para B e outra de B para A. Anotem o momento de envio e o de chegada. Um **✓** indica que o aplicativo destinatário validou e guardou; **✓✓** indica que a mensagem apareceu na área visível de uma conversa ativa, não que a pessoa leu ou entendeu. Os dois aplicativos precisam ser compatíveis para confirmação de leitura e edição.
+
+Com a conversa de B fora da tela, A envia um texto. Depois, B abre a conversa e deixa a mensagem visível: comparem os vistos antes e depois. Segurem uma mensagem, escolham **Responder**, enviem a resposta e confiram a referência. Em A, segurem um texto enviado por A, escolham **Editar**, alterem a frase e salvem; confirmem em B o texto novo com **Editada**. Após B visualizar a nova versão, observem os vistos de A.
+
+| Caso | Resultado esperado | Resultado | Observado / tempo |
+|---|---|---|---|
+| 2.1 Tor: texto A → B e B → A | As duas frases chegam sem duplicatas e recebem confirmação. | __________ | ______________________________ |
+| 2.2 Nostr: texto A → B e B → A | As duas frases chegam sem duplicatas e recebem confirmação. | __________ | ______________________________ |
+| 2.3 Vistos | Entrega gera ✓; exposição da mensagem na conversa ativa do destino gera ✓✓. Sem abrir a conversa, não presumir leitura. | __________ | ______________________________ |
+| 2.4 Responder | A resposta mostra referência à mensagem escolhida. | __________ | ______________________________ |
+| 2.5 Editar | O texto editado chega ao outro lado e aparece como **Editada**; nova versão só recebe leitura depois de exibida. | __________ | ______________________________ |
+| 2.6 Arquivo pequeno | A envia um arquivo fictício pequeno; B o recebe e, se escolher salvar, consegue abrir a cópia. | __________ | ______________________________ |
+
+## 3. Áudios — prioridade do ensaio
+
+**Não presumam que o problema anterior foi corrigido.** Em cada envio, anotem modo, direção, duração, horário inicial e final, progresso exibido (por exemplo, `0 de 2 partes confirmadas`), se o destinatário estava aberto, resultado e texto exato de erro quando houver. Se aparecer apenas **Aguardando conexão**, anotem exatamente isso; esse estado, sozinho, não identifica a causa.
+
+### Como gravar e verificar
+
+1. Abram a conversa escolhida nos dois aparelhos. No remetente, toquem em **+ → Gravar áudio** e permitam o microfone se solicitado.
+2. Para voz normal, deixem **Voz distorcida** desmarcada. Para a variante, marquem-na antes de iniciar. Toquem em **Iniciar**, gravem uma frase fictícia, toquem em **Parar**, ouçam a prévia se desejarem e toquem em **Enviar**.
+3. Usem uma gravação **curta de 3 a 5 segundos** e uma **longa de 60 a 90 segundos**, sempre abaixo do limite de dois minutos. A voz distorcida é mais grave e lenta; ela **não garante anonimato**.
+4. No remetente, acompanhem o progresso e a confirmação. No destinatário, observem se o balão aparece. Ele só aparece após o recebimento completo do áudio. Toquem em **▶**, pausem e retomem; confirmem se é audível do começo ao fim dentro do PRIVMSG, sem procurar arquivo em Downloads.
+5. Repitam cada caso no sentido inverso. Quando o teste ficar pendente, registrem também se o texto de controle da etapa 2 chegou na mesma relação. Não compartilhem a gravação no relatório.
+
+| Caso | Passos | Resultado esperado | Resultado | Observado: duração / progresso / tempo / erro |
+|---|---|---|---|---|
+| 3.1 Tor A → B | Áudio curto, voz normal. | B recebe e reproduz; A obtém confirmação. | __________ | ______________________________ |
+| 3.2 Tor B → A | Áudio curto, voz normal. | A recebe e reproduz; B obtém confirmação. | __________ | ______________________________ |
+| 3.3 Tor A → B | Áudio longo, voz normal. | Todas as partes são confirmadas e B reproduz o áudio completo. | __________ | ______________________________ |
+| 3.4 Tor B → A | Áudio longo, voz normal. | Todas as partes são confirmadas e A reproduz o áudio completo. | __________ | ______________________________ |
+| 3.5 Tor A → B | Gravação com voz distorcida. | B recebe e reproduz a voz grave; A obtém confirmação. | __________ | ______________________________ |
+| 3.6 Tor B → A | Gravação com voz distorcida. | A recebe e reproduz a voz grave; B obtém confirmação. | __________ | ______________________________ |
+| 3.7 Nostr A → B | Áudio curto, voz normal. | B recebe e reproduz; A obtém confirmação. | __________ | ______________________________ |
+| 3.8 Nostr B → A | Áudio curto, voz normal. | A recebe e reproduz; B obtém confirmação. | __________ | ______________________________ |
+| 3.9 Nostr A → B | Áudio longo, voz normal. | Todas as partes são confirmadas e B reproduz o áudio completo. | __________ | ______________________________ |
+| 3.10 Nostr B → A | Áudio longo, voz normal. | Todas as partes são confirmadas e A reproduz o áudio completo. | __________ | ______________________________ |
+| 3.11 Nostr A → B | Gravação com voz distorcida. | B recebe e reproduz a voz grave; A obtém confirmação. | __________ | ______________________________ |
+| 3.12 Nostr B → A | Gravação com voz distorcida. | A recebe e reproduz a voz grave; B obtém confirmação. | __________ | ______________________________ |
+| 3.13 Visual e controles | Em cada aparelho, observem e ouçam um áudio recebido e um enviado. | Balão possui play/pausa e representação visual; não exige baixar arquivo nem exibe uma coluna de botões. | __________ | ______________________________ |
+
+As barras representam amostras das gravações WAV geradas pelo app. Um áudio de formato não analisado pode mostrar linha neutra; a reprodução depende dos codecs do Android. Ao segurar o balão, devem estar disponíveis as ações aplicáveis, como responder e salvar ou excluir.
+
+## 4. Interrupção e retomada
+
+Executem primeiro em uma relação de teste já verificada. Não desinstalem o aplicativo, não limpem seus dados e não encerrem relações reais.
+
+1. Em B, coloquem temporariamente o aparelho sem internet. Em A, enviem um texto e um áudio curto fictícios; anotem seus estados e a hora.
+2. Voltem a conectar B e abram ambos os aplicativos. Aguardem a retomada por até cinco minutos e observem se texto e áudio aparecem uma única vez e se o remetente recebe a confirmação. Se não aparecerem nesse período, registrem como pendentes; isso não demonstra perda definitiva.
+3. Em ambos, ativem **⋮ → Ativar conexão em segundo plano** e permitam as notificações. Com o destino fora da conversa ou com a tela fechada, enviem uma nova mensagem de teste; observem se há aviso genérico sem conteúdo e se a entrega ocorre ao voltar ao app. Repitam com os papéis invertidos. O Android pode interromper a conexão em segundo plano, portanto registrem exatamente o que aconteceu, sem presumir funcionamento garantido.
+4. Fechem e reabram normalmente os aplicativos; verifiquem histórico, reprodução e ausência de duplicatas. Não usem “limpar dados”, desinstalação ou reinicialização forçada como atalho.
+
+| Caso | Resultado esperado | Resultado | Observado / tempo / estado |
+|---|---|---|---|
+| 4.1 Destino sem internet | Remetente mantém itens pendentes, sem marcar como entregue. | __________ | ______________________________ |
+| 4.2 Retomada Tor | Após reconexão, itens são reenviados; confirmação só após persistência e sem duplicatas. | __________ | ______________________________ |
+| 4.3 Retomada Nostr | Após reconexão, itens são reenviados; confirmação só após persistência e sem duplicatas. | __________ | ______________________________ |
+| 4.4 Segundo plano e notificações | Registrar se conexão e aviso genérico funcionaram em cada aparelho; não presumir garantia do Android. | __________ | ______________________________ |
+| 4.5 Reabrir aplicativos | Mensagens e áudio concluídos permanecem acessíveis e não aparecem duplicados. | __________ | ______________________________ |
+
+## 5. Registro de falha e conclusão
+
+Para cada falha ou pendência, anotem: **caso**, versão em A e B, modo Tor/Nostr, sentido A→B ou B→A, duração aproximada, estado ou contador de partes, se texto chegava na mesma conversa, se ambos estavam online, rede usada e tempo aguardado. Não enviem convites, fingerprints completas, conteúdo de mensagem nem gravação.
+
+- Casos que passaram: ______________________________________________
+- Casos que falharam ou ficaram inconclusivos: __________________________
+- Áudios ficaram pendentes? Modo, sentido e partes confirmadas: ___________
+- As mensagens de texto chegaram na mesma relação? ____________________
+- Situação final: **PENDENTE DE TESTE FÍSICO**, até o preenchimento e a avaliação dos resultados por quem executou os ensaios.

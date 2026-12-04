@@ -1,5 +1,13 @@
 # Resultados locais
 
+## Bateria automatizada no computador — 4 de dezembro de 2026
+
+Nesta execução não foram usados aparelhos físicos. Passaram a suíte integral de backend, OpenPGP, recebimento, convites e QR, endereços onion, filas, edição, recibos, áudio e anexos, além dos testes de assinatura com chaves descartáveis e das sondas de migração e autorização Tor no Linux. Os testes de áudio incluíram formatos gerados pelo FFmpeg e casos com GnuPG real; alguns usam transportes simulados.
+
+O ensaio `backend_tor` com Tor e GnuPG reais passou, mas o reenvio após reinício levou 456 segundos e houve timeouts temporários. O transporte Nostr passou nos testes simulados e no relay real com quadros sintéticos e carga OpenPGP; uma solicitação de exclusão aceita pelo relay não comprova a eliminação de cópias. O teste de encerramento de Tor exigiu JDK 25 nesta máquina, pois a dependência usa bytecode incompatível com o JDK 17.
+
+Os scripts `backend_tor`, `device_end_unit` e `nostr/run_backend_attachments` falharam inicialmente ao compilar por omitirem `InviteInput.java`; após corrigir somente as listas de fontes, os três passaram. Os logs locais estão em `/tmp/privmsg-host-20261204/`. A [bateria manual em dois Androids](ROTEIRO-TESTE-DOIS-ANDROIDS.md) permanece **pendente de teste físico**; esta execução não comprova que a falha de áudio relatada esteja resolvida.
+
 ## Balões de áudio — versão 0.7.9-experimental
 
 Em sonda isolada no S20 FE, áudios enviados e recebidos foram apresentados com reprodução e pausa no próprio balão. Foram exercitados WAV, M4A e Ogg, retomada, troca de áudio, término e menu por toque prolongado. Para gravações PCM16 WAV do aplicativo, a forma de onda é calculada a partir das amostras em memória, sem arquivo temporário em texto claro; formatos não analisados mostram uma linha neutra. Os testes de host verificaram cálculo dos picos e duração, leitura por blocos, limites e limpeza de buffers.
