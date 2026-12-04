@@ -185,7 +185,7 @@ final class MainTranslations {
             case "Contato verificado": return "Contact verified";
             case "Aguardando conexão": return "Waiting for connection";
             case "Entregue": return "Delivered";
-            case "Lida": return "Read";
+            case "Visualizada": return "Viewed";
             case "Prazo de entrega expirado": return "Delivery expired";
             case "Convite expirado. Encerre a relação e peça outro convite.": return "Invitation expired. End the relationship and ask for a new invitation.";
             case "Chave alterada": return "Key changed";

@@ -901,7 +901,10 @@ public final class MainActivity extends Activity {
         verifyButton.setOnClickListener(v -> verifyConversation()); verifyButton.setEnabled(false);
         verification.addView(verifyButton); LinearLayout.LayoutParams verifyParams = new LinearLayout.LayoutParams(-1, -2); verifyParams.setMargins(dp(12), dp(8), dp(12), dp(8)); screen.addView(verification, verifyParams);
         pageScroll = new ScrollView(this); pageScroll.setFillViewport(true);
-        pageScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> { scheduleVisibleReadReceipts(); scheduleVisibleWaveforms(); });
+        pageScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            readVisibilityGeneration++;
+            scheduleVisibleReadReceipts(); scheduleVisibleWaveforms();
+        });
         pageScroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF120E1A, BG, 0xFF0A1410}));
         messages = new LinearLayout(this); messages.setOrientation(LinearLayout.VERTICAL); messages.setPadding(dp(8), dp(8), dp(8), dp(8)); pageScroll.addView(messages);
         screen.addView(pageScroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -1534,18 +1537,79 @@ public final class MainActivity extends Activity {
     // Debounce scrolling so a passing sliver of a message does not count as
     // being displayed. A receipt means the app displayed it, not proof that a
     // person actually read it.
+    private boolean canObserveMessages() {
+        if (destroyed || !activityVisible || conversation == null || pageScroll == null || messages == null || !hasWindowFocus()) return false;
+        android.os.PowerManager power = (android.os.PowerManager)getSystemService(POWER_SERVICE);
+        android.app.KeyguardManager keyguard = (android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
+        return DisplayVisibility.foreground(destroyed, activityVisible, conversation != null, hasWindowFocus(),
+                power != null && power.isInteractive(), keyguard == null || keyguard.isKeyguardLocked());
+    }
+    private boolean visibleMessageContent(View content) {
+        if (content == null || !content.isAttachedToWindow() || !content.isShown()) return false;
+        for (View view = content; view != null; ) {
+            if (view.getAlpha() <= 0) return false;
+            android.view.ViewParent parent = view.getParent();
+            view = parent instanceof View ? (View)parent : null;
+        }
+        android.graphics.Rect visible = new android.graphics.Rect();
+        if (!content.getGlobalVisibleRect(visible)) return false;
+        return DisplayVisibility.content(true, true, true, visible.width(), visible.height(), content.getHeight(), dp(64));
+    }
+    // A laid-out rectangle alone does not show that the content was drawn.
+    // Record only a draw while the actual message body is in the viewport;
+    // focus/scroll/lifecycle changes invalidate this evidence by generation.
+    private final class DisplayedMessageCard extends LinearLayout {
+        View content;
+        long drawnGeneration = -1;
+        long committedGeneration = -1;
+        DisplayedMessageCard() { super(MainActivity.this); }
+        @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
+            super.dispatchDraw(canvas);
+            if (canObserveMessages() && visibleMessageContent(content)) drawnGeneration = readVisibilityGeneration;
+        }
+    }
     private void scheduleVisibleReadReceipts() {
         main.removeCallbacks(visibleReadScan);
-        if (!destroyed && activityVisible && conversation != null)
+        if (!destroyed && activityVisible && conversation != null) {
+            // Hardware display lists can be reused after a scroll or focus
+            // change. Force currently visible cards through dispatchDraw so
+            // the evidence belongs to the current visibility generation.
+            if (messages != null) for (int i = 0; i < messages.getChildCount(); i++) {
+                View row = messages.getChildAt(i);
+                if (!(row instanceof android.view.ViewGroup)) continue;
+                android.view.ViewGroup group = (android.view.ViewGroup)row;
+                if (group.getChildCount() == 0) continue;
+                View card = group.getChildAt(0);
+                if (card instanceof DisplayedMessageCard && visibleMessageContent(((DisplayedMessageCard)card).content)) card.invalidate();
+            }
+            if (pageScroll != null) {
+                final long generation = readVisibilityGeneration;
+                android.view.ViewTreeObserver observer = pageScroll.getViewTreeObserver();
+                if (observer.isAlive()) {
+                    // Frame commit is available from API 29, the app's minimum.
+                    // It proves submission of a rendered frame, not human reading.
+                    observer.registerFrameCommitCallback(() -> main.post(() -> {
+                        if (generation != readVisibilityGeneration || !canObserveMessages()) return;
+                        for (int i = 0; i < messages.getChildCount(); i++) {
+                            View row = messages.getChildAt(i);
+                            if (!(row instanceof android.view.ViewGroup)) continue;
+                            android.view.ViewGroup group = (android.view.ViewGroup)row;
+                            if (group.getChildCount() == 0 || !(group.getChildAt(0) instanceof DisplayedMessageCard)) continue;
+                            DisplayedMessageCard card = (DisplayedMessageCard)group.getChildAt(0);
+                            if (card.drawnGeneration == generation && visibleMessageContent(card.content)) card.committedGeneration = generation;
+                        }
+                        main.removeCallbacks(visibleReadScan);
+                        main.postDelayed(visibleReadScan, 350);
+                    }));
+                    pageScroll.invalidate();
+                }
+            }
             main.postDelayed(visibleReadScan, 350);
+        }
     }
     private void reportVisibleMessages() {
         final String relation = conversation;
-        if (destroyed || !activityVisible || relation == null || readDispatchBusy ||
-                pageScroll == null || messages == null || !hasWindowFocus()) return;
-        android.os.PowerManager power = (android.os.PowerManager)getSystemService(POWER_SERVICE);
-        android.app.KeyguardManager keyguard = (android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
-        if (power == null || !power.isInteractive() || keyguard == null || keyguard.isKeyguardLocked()) return;
+        if (relation == null || readDispatchBusy || !canObserveMessages()) return;
         org.json.JSONArray items = new org.json.JSONArray();
         final java.util.Map<String,Long> reported = new java.util.HashMap<>();
         for (int i = 0; i < messages.getChildCount() && items.length() < 100; i++) {
@@ -1554,6 +1618,8 @@ public final class MainActivity extends Activity {
             android.view.ViewGroup group = (android.view.ViewGroup)row;
             if (group.getChildCount() == 0) continue;
             View card = group.getChildAt(0);
+            if (!(card instanceof DisplayedMessageCard)) continue;
+            DisplayedMessageCard rendered = (DisplayedMessageCard)card;
             Object tag = card.getTag();
             if (!(tag instanceof JSONObject)) continue;
             JSONObject item = (JSONObject)tag;
@@ -1563,9 +1629,7 @@ public final class MainActivity extends Activity {
             long revision = item.optLong("edit_revision", 0);
             if (revision < 0 || item.optLong("read_marked_revision", -1) >= revision ||
                     (readReported.containsKey(id) && readReported.get(id) >= revision)) continue;
-            android.graphics.Rect visible = new android.graphics.Rect();
-            int neededHeight = Math.min(dp(64), Math.max(1, (card.getHeight() + 1) / 2));
-            if (!card.isShown() || !card.getGlobalVisibleRect(visible) || visible.width() <= 0 || visible.height() < neededHeight) continue;
+            if (!DisplayVisibility.committed(readVisibilityGeneration, rendered.drawnGeneration, rendered.committedGeneration) || !visibleMessageContent(rendered.content)) continue;
             try { items.put(new JSONObject().put("id", id).put("revision", revision)); reported.put(id, revision); }
             catch (org.json.JSONException ignored) { }
         }
@@ -1666,7 +1730,7 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
                 rowParams.setMargins(0, dp(2), 0, dp(2));
                 messages.addView(row, rowParams);
-                LinearLayout card = new LinearLayout(this);
+                DisplayedMessageCard card = new DisplayedMessageCard();
                 card.setOrientation(LinearLayout.VERTICAL);
                 card.setTag(item);
                 card.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -1687,14 +1751,14 @@ public final class MainActivity extends Activity {
                 if (!audioAttachment) {
                     String content = attachment ? tr("Arquivo: ") + safeName(item.optString("name", tr("arquivo"))) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
                     TextView line = text(content, 16, FG, false);
-                    line.setPadding(0, dp(1), 0, 0); card.addView(line);
+                    line.setPadding(0, dp(1), 0, 0); card.addView(line); card.content = line;
                 }
                 if (audioAttachment && !item.optString("id").isEmpty()) {
                     final String attachmentId = item.optString("id");
                     final String attachmentMime = safeMime(item.optString("mime", "application/octet-stream"));
                     LinearLayout audio = new LinearLayout(this); audio.setOrientation(LinearLayout.HORIZONTAL); audio.setGravity(Gravity.CENTER_VERTICAL);
                     int width = Math.min(dp(236), (int)(getResources().getDisplayMetrics().widthPixels * .66f));
-                    card.addView(audio, new LinearLayout.LayoutParams(width, -2));
+                    card.addView(audio, new LinearLayout.LayoutParams(width, -2)); card.content = audio;
                     Button play = new Button(this); play.setAllCaps(false); play.setTextSize(16);
                     play.setMinWidth(0); play.setMinimumWidth(0); play.setMinHeight(0); play.setMinimumHeight(0);
                     play.setPadding(0, 0, 0, 0); play.setStateListAnimator(null); play.setTextColor(BG);
@@ -1746,7 +1810,7 @@ public final class MainActivity extends Activity {
                         if ("delivered".equals(deliveryState)) {
                             boolean read = item.optBoolean("read", false);
                             status = read ? "✓✓" : "✓";
-                            accessibleStatus = tr(read ? "Lida" : "Entregue");
+                            accessibleStatus = tr(read ? "Visualizada" : "Entregue");
                         }
                         if (attachment && "queued".equals(deliveryState)) {
                             JSONArray parts = item.optJSONArray("part_ids");

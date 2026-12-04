@@ -105,7 +105,51 @@ public final class BackendReadTest {
         BackendTest.waitFor(()->messages(restarted,id).getJSONObject(0).optBoolean("read"),"leitura da nova revisão não entregue");
         legacy(args[0]); nostr(args[0]);
         TorBackend.closeContext(ca); TorBackend.closeContext(cb);
+        outOfOrder(args[0]);
         System.out.println("PASS: recibos autenticados, idempotência, ACK perdido, reinício e versões de edição (GnuPG real; transporte simulado)");
+    }
+    // Delivery may reach the recipient even when its ACK is lost. A displayed
+    // receipt can therefore arrive before the sender receives the delivery ACK.
+    private static void outOfOrder(String root) throws Exception {
+        Context ca=new Context(new File(root,"read-order-a")), cb=new Context(new File(root,"read-order-b"));
+        AndroidBackend a=new AndroidBackend(ca), b=new AndroidBackend(cb);
+        a.call("create_profile",new JSONObject()); b.call("create_profile",new JSONObject());
+        String invite=a.call("create_invite",new JSONObject().put("alias","B")).getString("invite");
+        String id=b.call("accept_invite",new JSONObject().put("invite",invite)).getString("relation");
+        BackendTest.waitFor(()->!BackendTest.conversation(a,id).optString("peer_fingerprint").isEmpty(),"join do teste de ordem incompleto");
+        a.call("confirm_fingerprints",req(id)); b.call("confirm_fingerprints",req(id));
+        BackendTest.waitFor(()->BackendTest.conversation(a,id).optBoolean("peer_verified") && BackendTest.conversation(b,id).optBoolean("peer_verified"),"verificação do teste de ordem incompleta");
+
+        TorBackend.networkSuspended=true;
+        a.call("send_message",req(id).put("text","mensagem de ordem"));
+        JSONObject queued=messages(a,id).getJSONObject(0);
+        String target=queued.getString("id"), messageCipher=queued.getString("cipher");
+        check("queued".equals(queued.optString("delivery")) && !queued.optBoolean("read"),"fila marcada como entregue ou visualizada");
+        CountDownLatch lost=new CountDownLatch(1);
+        TorBackend.loseCondition=packet->{if(!messageCipher.equals(packet.optString("payload")))return false;TorBackend.networkSuspended=true;lost.countDown();return true;};
+        TorBackend.loseNextReply=true; TorBackend.networkSuspended=false; wake(a,id);
+        check(lost.await(30,TimeUnit.SECONDS),"perda do recibo de entrega não ocorreu");
+        BackendTest.waitFor(()->messages(b,id).length()==1,"destinatário não guardou a mensagem");
+        check("queued".equals(messages(a,id).getJSONObject(0).optString("delivery")),"ACK perdido marcou entregue");
+        check(!messages(a,id).getJSONObject(0).optBoolean("read"),"recepção sem exibição marcou visualização");
+
+        b.call("mark_read",read(id,target,0));
+        JSONObject stored=new SecureStore(cb).load().getJSONObject("contacts").getJSONObject(id);
+        String readCipher=stored.getJSONArray("pending_reads").getJSONObject(0).getString("cipher");
+        byte[] packet=new JSONObject().put("kind","message").put("payload",readCipher).toString().getBytes(StandardCharsets.UTF_8);
+        TorBackend.inject(ca,packet);
+        check(messages(a,id).getJSONObject(0).optBoolean("read"),"recibo autenticado antecipado não foi preservado");
+        check("queued".equals(messages(a,id).getJSONObject(0).optString("delivery")),"visualização antecipada falsificou ACK de entrega");
+        TorBackend.inject(ca,packet);
+        check(messages(a,id).getJSONObject(0).optBoolean("read"),"duplicata apagou visualização antecipada");
+
+        TorBackend.loseCondition=null; TorBackend.networkSuspended=false; wake(a,id);
+        BackendTest.waitFor(()->"delivered".equals(messages(a,id).getJSONObject(0).optString("delivery")),"reenvio não confirmou entrega");
+        check(messages(a,id).getJSONObject(0).optBoolean("read"),"ACK de entrega posterior apagou visualização");
+        TorBackend.inject(ca,packet);
+        check(messages(a,id).getJSONObject(0).optBoolean("read"),"recibo duplicado posterior regrediu visualização");
+        TorBackend.closeContext(ca); TorBackend.closeContext(cb);
+        System.out.println("PASS: ACK perdido, visualização antecipada e recibos duplicados não regridem estado");
     }
     private static void nostr(String root) throws Exception {
         Context ca=new Context(new File(root,"read-nostr-a")), cb=new Context(new File(root,"read-nostr-b"));
