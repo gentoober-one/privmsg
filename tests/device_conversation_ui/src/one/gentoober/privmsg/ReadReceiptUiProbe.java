@@ -43,6 +43,7 @@ public final class ReadReceiptUiProbe extends Instrumentation {
     }
     private static void check(boolean value,String detail) throws Exception { if(!value)throw new Exception(detail); }
     private static String id(int n) { return String.format(java.util.Locale.ROOT,"%064x",n); }
+    private static String audioId() { return new String(new char[64]).replace('\0','a'); }
     private static boolean contains(View v,String value) {
         if(v instanceof TextView && value.contentEquals(((TextView)v).getText()))return true;
         if(v instanceof ViewGroup) { ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++)if(contains(g.getChildAt(i),value))return true; }
@@ -55,15 +56,28 @@ public final class ReadReceiptUiProbe extends Instrumentation {
     }
     private static JSONObject fixture() throws Exception {
         JSONArray messages=new JSONArray();
-        messages.put(new JSONObject().put("id",id(1)).put("direction","out").put("text","Pendente").put("delivery","queued"));
+        messages.put(new JSONObject().put("id",id(1)).put("direction","out").put("text","Pendente").put("delivery","queued").put("read",true));
         messages.put(new JSONObject().put("id",id(2)).put("direction","out").put("text","Entregue teste").put("delivery","delivered"));
-        messages.put(new JSONObject().put("id",id(3)).put("direction","out").put("text","Lida teste").put("delivery","delivered").put("read",true));
+        messages.put(new JSONObject().put("id",id(3)).put("direction","out").put("text","Visualizada teste").put("delivery","delivered").put("read",true));
         messages.put(new JSONObject().put("id",id(4)).put("direction","in").put("text","Recebida revista").put("edit_revision",2).put("edited",true));
-        for(int i=5;i<=30;i++)messages.put(new JSONObject().put("id",id(i)).put("direction","in").put("text","Item sintético "+i));
+        messages.put(new JSONObject().put("id",audioId()).put("direction","in").put("type","attachment").put("mime","audio/wav").put("name","voz.wav"));
+        for(int i=6;i<=30;i++)messages.put(new JSONObject().put("id",id(i)).put("direction","in").put("text","Item sintético "+i));
         return new JSONObject().put("alias","Sintético").put("state","verified").put("local_verified",true).put("peer_verified",true).put("messages",messages);
     }
     private View card(int index) throws Exception {
         LinearLayout box=(LinearLayout)field("messages");return ((ViewGroup)box.getChildAt(index)).getChildAt(0);
+    }
+    private View content(int index) throws Exception {
+        View card=card(index); Field f=card.getClass().getDeclaredField("content");f.setAccessible(true);return (View)f.get(card);
+    }
+    private boolean reported(String target) throws Exception {
+        synchronized(BackendProvider.readRequests) {
+            for(JSONObject request:BackendProvider.readRequests) {
+                JSONArray items=request.getJSONArray("items");
+                for(int i=0;i<items.length();i++) if(target.equals(items.getJSONObject(i).getString("id"))) return true;
+            }
+        }
+        return false;
     }
     private Set<String> visibleIncoming() throws Exception {
         Set<String> visible=new HashSet<>(); LinearLayout box=(LinearLayout)field("messages");
@@ -101,21 +115,44 @@ public final class ReadReceiptUiProbe extends Instrumentation {
             ui(() -> { ((android.os.Handler)field("main")).removeCallbacks((Runnable)field("poll"));invoke("openConversation",String.class,id(99)); });
             SystemClock.sleep(900);waitForIdleSync();
             JSONObject state=fixture();
+            BackendProvider.readRequests.clear();
             ui(() -> {set("activityVisible",false);invoke("updateConversation",JSONObject.class,state);});
             SystemClock.sleep(500);waitForIdleSync();
+            check(BackendProvider.readRequests.isEmpty(),"loading while background generated a receipt");
             ui(() -> {
                 ((ScrollView)field("pageScroll")).scrollTo(0,0);
                 View pending=card(0),delivered=card(1),read=card(2);
                 check(!contains(pending,"Você") && !contains(delivered,"Você") && !contains(read,"Você"),"own bubble still shows sender label");
-                check(!described(pending,"Entregue") && !described(pending,"Lida"),"pending message appears delivered");
+                check(!described(pending,"Entregue") && !described(pending,"Visualizada") && !contains(pending,"✓✓"),"pending message appears delivered or viewed");
                 check(described(delivered,"Entregue") && contains(delivered,"✓"),"delivery tick absent");
-                check(described(read,"Lida") && contains(read,"✓✓"),"read ticks absent");
+                check(described(read,"Visualizada") && contains(read,"✓✓") && !described(read,"Lida"),"viewed ticks absent");
                 float density=activity.getResources().getDisplayMetrics().density;
                 check(delivered.getHeight()<=75*density,"own message bubble unnecessarily tall");
             });
             BackendProvider.readRequests.clear();
             AtomicReference<Set<String>> visible=new AtomicReference<>();
-            ui(() -> {set("activityVisible",true);visible.set(visibleIncoming());invoke("scheduleVisibleReadReceipts");});
+            ui(() -> {set("activityVisible",true);visible.set(visibleIncoming());invoke("reportVisibleMessages");});
+            SystemClock.sleep(300);waitForIdleSync();
+            check(BackendProvider.readRequests.isEmpty(),"message was marked before it was drawn in the foreground");
+            ui(() -> {
+                View item=card(3);Field drawn=item.getClass().getDeclaredField("drawnGeneration");drawn.setAccessible(true);
+                drawn.setLong(item,((Long)field("readVisibilityGeneration")).longValue());
+                invoke("reportVisibleMessages");
+            });
+            SystemClock.sleep(300);waitForIdleSync();
+            check(BackendProvider.readRequests.isEmpty(),"message was marked before its frame was committed");
+            ui(() -> invoke("scheduleVisibleReadReceipts"));
+            SystemClock.sleep(1400);waitForIdleSync();
+            assertRequests(visible.get(),id(99),true);
+            check(!reported(id(30)),"message outside viewport generated a receipt");
+            // A card with a transparent message body may occupy the viewport,
+            // but its text is not displayed and cannot produce a receipt.
+            BackendProvider.readRequests.clear();
+            ui(() -> { ((java.util.Map<?,?>)field("readReported")).clear();content(3).setAlpha(0);invoke("scheduleVisibleReadReceipts"); });
+            SystemClock.sleep(1000);waitForIdleSync();
+            check(!reported(id(4)),"invisible message body generated a receipt");
+            BackendProvider.readRequests.clear();
+            ui(() -> {content(3).setAlpha(1);visible.set(visibleIncoming());invoke("scheduleVisibleReadReceipts");});
             SystemClock.sleep(1400);waitForIdleSync();
             assertRequests(visible.get(),id(99),true);
             // Simulate a persisted receipt and later expiry of its marker. A
@@ -142,6 +179,19 @@ public final class ReadReceiptUiProbe extends Instrumentation {
             ui(() -> {visible.set(visibleIncoming());dlg.get().dismiss();});overlay=null;
             SystemClock.sleep(1400);waitForIdleSync();
             assertRequests(visible.get(),id(99),false);
+            // Visibility of a received audio bubble is sufficient. Waveform
+            // preparation may fetch data, but playback must never be started.
+            BackendProvider.readRequests.clear();
+            ui(() -> {
+                ((java.util.Map<?,?>)field("readReported")).remove(audioId());
+                View row=(View)card(4).getParent();
+                ((ScrollView)field("pageScroll")).scrollTo(0,row.getTop());
+                invoke("scheduleVisibleReadReceipts");
+            });
+            SystemClock.sleep(1400);waitForIdleSync();
+            check(reported(audioId()),"visible audio did not produce viewed receipt");
+            ui(() -> check(field("voicePlayer")==null && field("playingMessage")==null,
+                    "viewing audio unexpectedly started playback"));
             result.putString("result","PASS: compact own bubbles, pending/delivery/read ticks, viewport, revision, pause and window focus");finish(0,result);
         } catch(Throwable failure) {
             if(overlay!=null) { Dialog dialog=overlay;try { ui(dialog::dismiss); } catch(Exception ignored) { } }
