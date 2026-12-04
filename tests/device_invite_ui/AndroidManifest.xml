@@ -1,8 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="one.gentoober.inviteuitest" android:versionCode="1" android:versionName="1">
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+  <uses-permission android:name="android.permission.CAMERA" />
   <application android:debuggable="true" android:allowBackup="false" android:label="Sonda de formulário" android:theme="@android:style/Theme.Material.NoActionBar">
     <activity android:name="one.gentoober.privmsg.MainActivity" android:exported="true" />
     <activity android:name="one.gentoober.privmsg.SettingsActivity" android:exported="false" />
+    <activity android:name="one.gentoober.privmsg.InviteScanActivity" android:exported="false" />
   </application>
   <instrumentation android:name="one.gentoober.privmsg.InviteUiProbe" android:targetPackage="one.gentoober.inviteuitest" android:functionalTest="true" />
   <instrumentation android:name="one.gentoober.privmsg.ScreenCaptureProbe" android:targetPackage="one.gentoober.inviteuitest" android:functionalTest="true" />

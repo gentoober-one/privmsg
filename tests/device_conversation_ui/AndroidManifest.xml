@@ -6,4 +6,5 @@
   </application>
   <instrumentation android:name="one.gentoober.privmsg.ConversationUiProbe" android:targetPackage="one.gentoober.conversationuitest" android:functionalTest="true" />
   <instrumentation android:name="one.gentoober.privmsg.InsetsUiProbe" android:targetPackage="one.gentoober.conversationuitest" android:functionalTest="true" />
+  <instrumentation android:name="one.gentoober.privmsg.VoiceUiProbe" android:targetPackage="one.gentoober.conversationuitest" android:functionalTest="true" />
 </manifest>

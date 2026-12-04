@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.media.MediaPlayer;
 import android.system.Os;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -107,7 +108,31 @@ public final class NostrDeviceProbe extends Instrumentation {
             byte[] actual=(byte[])data;
             try { check(Arrays.equals(audio,actual),"áudio divergente"); }
             finally { Arrays.fill(actual,(byte)0); }
+            JSONObject sent=voiceMessage(chat(sender,id),"out");
+            verifyStream(sender,id,sent.getString("id"),audio);
+            verifyStream(receiver,id,received.getString("id"),audio);
+            progress("PASS: blocos e MediaPlayer de voz "+mode+" nos dois perfis");
         } finally { Arrays.fill(audio,(byte)0); }
+    }
+    private static void verifyStream(AndroidBackend backend,String id,String message,byte[] expected) throws Exception {
+        JSONObject info=backend.call("audio_info",rel(id).put("message",message));
+        check(info.optBoolean("ok") && info.getLong("size")==expected.length,"audio_info divergente");
+        AttachmentAudioSource source=new AttachmentAudioSource(backend,id,message,info.getLong("size"),info.getInt("chunk_size"));
+        try {
+            byte[] bytes=new byte[expected.length];int offset=0;
+            try {
+                while(offset<bytes.length) {
+                    int n=source.readAt(offset,bytes,offset,Math.min(4093,bytes.length-offset));
+                    check(n>0,"fragmento ausente");offset+=n;
+                }
+                check(Arrays.equals(expected,bytes),"áudio por blocos divergente");
+            } finally {Arrays.fill(bytes,(byte)0);}
+            MediaPlayer player=new MediaPlayer();
+            try {
+                player.setDataSource(source);player.setVolume(0f,0f);player.prepare();player.start();
+                check(player.isPlaying(),"MediaPlayer não iniciou");
+            } finally {player.release();}
+        } finally {source.close();}
     }
     private static JSONObject rawContact(AndroidBackend b,String id) throws Exception {
         Field f=AndroidBackend.class.getDeclaredField("state"); f.setAccessible(true);

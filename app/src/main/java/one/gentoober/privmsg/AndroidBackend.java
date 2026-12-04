@@ -447,6 +447,8 @@ public final class AndroidBackend implements PrivmsgBackend {
             case "send_attachment": return sendAttachment(args.getString("relation"), args.getString("name"), args.getString("mime"), args.getString("uri"), null);
             case "send_voice": return sendVoice(args.getString("relation"), args.opt("audio"));
             case "preview_voice": return previewVoice(args.getString("relation"), args.getString("message"));
+            case "audio_info": return audioInfo(args.getString("relation"), args.getString("message"));
+            case "audio_chunk": return audioChunk(args.getString("relation"), args.getString("message"), args.opt("index"));
             case "save_attachment": return saveAttachment(args.getString("relation"), args.getString("id"), args.getString("uri"));
             case "delete_attachment": return deleteAttachment(args.getString("relation"), args.getString("id"));
             case "block": return block(args.getString("relation"));
@@ -1462,6 +1464,52 @@ public final class AndroidBackend implements PrivmsgBackend {
         byte[] audio=(byte[])value;
         validateVoice(audio);
         return sendAttachment(id,"Áudio.wav","audio/wav",null,audio);
+    }
+    // Incoming attachments enter the history only after their last fragment;
+    // outgoing attachments enter it after every local fragment is stored.
+    private JSONObject audioAttachment(String id,String message) throws Exception {
+        if(message==null || !message.matches("[a-f0-9]{64}")) throw new Exception("áudio indisponível");
+        JSONArray list=contact(id).getJSONArray("messages");
+        for(int i=0;i<list.length();i++) {
+            JSONObject item=list.getJSONObject(i);
+            if(!"attachment".equals(item.optString("type")) || !message.equals(item.optString("id"))) continue;
+            String mime=attachmentMime(item.optString("mime",""));
+            Object rawSize=item.opt("size");
+            if(!AudioFormats.supports(mime) || !(rawSize instanceof Integer || rawSize instanceof Long)) throw new Exception("áudio indisponível");
+            long size=((Number)rawSize).longValue();
+            if(size<1 || size>ATTACHMENT_LIMIT) throw new Exception("áudio indisponível");
+            return item;
+        }
+        throw new Exception("áudio indisponível");
+    }
+    private JSONObject audioInfo(String id,String message) throws Exception {
+        JSONObject item=audioAttachment(id,message);
+        byte[] first=attachments.get(id,message,0);
+        try { validateAudioFirst(item,first); }
+        finally { java.util.Arrays.fill(first,(byte)0); }
+        return okay().put("size",item.getLong("size")).put("chunk_size",AttachmentStore.CHUNK);
+    }
+    private void validateAudioFirst(JSONObject item,byte[] first) throws Exception {
+        int expected=(int)Math.min(AttachmentStore.CHUNK,item.getLong("size"));
+        if(first.length!=expected || !AudioFormats.validPrefix(item.getString("mime"),first)) throw new Exception("áudio indisponível");
+    }
+    private JSONObject audioChunk(String id,String message,Object rawIndex) throws Exception {
+        if(!(rawIndex instanceof Integer)) throw new Exception("fragmento inválido");
+        int index=(Integer)rawIndex;
+        JSONObject item=audioAttachment(id,message); long size=item.getLong("size");
+        if(index<0 || index>=partCount(size)) throw new Exception("fragmento inválido");
+        if(index!=0) {
+            byte[] first=attachments.get(id,message,0);
+            try { validateAudioFirst(item,first); }
+            finally { java.util.Arrays.fill(first,(byte)0); }
+        }
+        byte[] chunk=attachments.get(id,message,index);
+        try {
+            int expected=(int)Math.min(AttachmentStore.CHUNK,size-(long)index*AttachmentStore.CHUNK);
+            if(chunk.length!=expected) throw new Exception("fragmento inválido");
+            if(index==0) validateAudioFirst(item,chunk);
+            return okay().put("data",chunk);
+        } catch(Exception failure) { java.util.Arrays.fill(chunk,(byte)0); throw failure; }
     }
     private JSONObject previewVoice(String id,String message) throws Exception {
         JSONObject c=contact(id); JSONArray list=c.getJSONArray("messages"); JSONObject found=null;

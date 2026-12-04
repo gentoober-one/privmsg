@@ -61,7 +61,7 @@ public final class MainActivity extends Activity {
     private static final int SENT = 0xFF4A2A84;
     private static final int RECEIVED = 0xFF1F1B29;
     private static final int NOTIFICATION_PERMISSION = 41;
-    private static final int PICK_ATTACHMENT = 42, SAVE_ATTACHMENT = 43, RECORD_VOICE = 44;
+    private static final int PICK_ATTACHMENT = 42, SAVE_ATTACHMENT = 43, RECORD_VOICE = 44, SCAN_INVITE = 45;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private PrivmsgBackend backend;
@@ -81,16 +81,29 @@ public final class MainActivity extends Activity {
     private String renderedAlias;
     private java.util.List<byte[]> renderedItemDigests;
     private java.util.Set<String> displayedMessageIds;
-    private boolean destroyed, inFlightPoll, enableAfterPermission, scrollToLatest, homeMenuOpen, inviteUsedNoticeShown;
+    private volatile boolean destroyed;
+    private boolean inFlightPoll, enableAfterPermission, scrollToLatest, homeMenuOpen, inviteUsedNoticeShown;
     private boolean renderedEnglish;
     private Dialog progress;
     private CardDialog voiceDialog;
     private VoiceRecording voiceRecording;
     private byte[] voiceData, playbackOwned;
     private MediaPlayer voicePlayer;
+    private MediaDataSource voiceSource;
+    private String playingMessage;
+    private Button playingButton;
+    private long playbackGeneration;
+    private final Object voiceSendLock = new Object();
+    private boolean voiceBackendActive;
+    private EditText scannedInviteField;
+    private ScanDraft scanDraft;
     private boolean voiceSending, activityVisible;
 
     private interface Result { void accept(JSONObject value); }
+    private static final class ScanDraft {
+        final String nickname, invite; final boolean anonymous;
+        ScanDraft(String nickname, boolean anonymous, String invite) { this.nickname=nickname; this.anonymous=anonymous; this.invite=invite; }
+    }
     private String tr(String value) { return AppLanguage.tr(this, value); }
     private JSONObject args(String key, Object value) {
         JSONObject result = new JSONObject();
@@ -99,6 +112,7 @@ public final class MainActivity extends Activity {
     }
     private void call(String action, JSONObject input, Result callback, boolean quiet) {
         boolean acceptingInvite = "accept_invite".equals(action) || "accept_invite_v2".equals(action) || "accept_invite_v3".equals(action);
+        boolean sendingVoice = "send_voice".equals(action);
         if (!quiet) {
             String detail = acceptingInvite || "create_invite".equals(action) || "create_invite_v2".equals(action) || "create_invite_v3".equals(action)
                     ? tr("Preparando a relação e conectando. Pode levar alguns minutos.")
@@ -106,11 +120,21 @@ public final class MainActivity extends Activity {
             progress = progressCard(detail);
         }
         worker.execute(() -> {
+            if (sendingVoice) synchronized (voiceSendLock) {
+                if (destroyed) { wipeVoiceDataLocked(); return; }
+                voiceBackendActive = true;
+            }
             JSONObject result = null;
             String errorCode = null;
             try { result = backend.call(action, input); }
             catch (PrivmsgBackend.InviteException error) { errorCode = error.code; }
             catch (Exception ignored) { }
+            finally {
+                if (sendingVoice) synchronized (voiceSendLock) {
+                    voiceBackendActive = false;
+                    if (destroyed) wipeVoiceDataLocked();
+                }
+            }
             final JSONObject value = result;
             final String failure = errorCode;
             main.post(() -> {
@@ -172,6 +196,8 @@ public final class MainActivity extends Activity {
     };
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof ScanDraft) scanDraft = (ScanDraft) retained;
         renderedEnglish = AppLanguage.english(this);
         ScreenCaptureSettings.apply(this, getWindow());
         getWindow().setStatusBarColor(BG);
@@ -187,6 +213,7 @@ public final class MainActivity extends Activity {
         state.putString("pendingAttachment", pendingAttachment);
         super.onSaveInstanceState(state);
     }
+    @Override public Object onRetainNonConfigurationInstance() { return scanDraft; }
     @Override public void onResume() {
         super.onResume();
         activityVisible = true;
@@ -218,7 +245,13 @@ public final class MainActivity extends Activity {
         main.postDelayed(poll, 5000);
     }
     @Override public void onPause() { activityVisible = false; main.removeCallbacks(poll); closeVoice(); super.onPause(); }
-    @Override public void onDestroy() { closeVoice(); destroyed = true; if (progress != null) { progress.dismiss(); progress = null; } main.removeCallbacksAndMessages(null); worker.shutdownNow(); super.onDestroy(); }
+    @Override public void onDestroy() {
+        synchronized (voiceSendLock) { destroyed = true; if (!voiceBackendActive) wipeVoiceDataLocked(); }
+        closeVoice(); if (progress != null) { progress.dismiss(); progress = null; } main.removeCallbacksAndMessages(null); worker.shutdownNow(); super.onDestroy();
+    }
+    private void wipeVoiceDataLocked() {
+        if (voiceData != null) { java.util.Arrays.fill(voiceData, (byte) 0); voiceData = null; }
+    }
     @Override public void onBackPressed() {
         if (conversation != null) { closeVoice(); conversation = null; loadHome(); } else super.onBackPressed();
     }
@@ -678,11 +711,23 @@ public final class MainActivity extends Activity {
             });
         });
     }
-    private void acceptInvite() {
+    private void acceptInvite() { acceptInvite(null, null); }
+    private void acceptInvite(String scanned, ScanDraft draft) {
         LinearLayout fields = new LinearLayout(this);
         final EditText invitation = inviteField(fields, tr("Convite"), tr("Cole o convite recebido"));
+        if (scanned != null) invitation.setText(scanned);
+        else if (draft != null) invitation.setText(draft.invite);
+        Button scan = cardButton(tr("Escanear QR"), false, false);
+        fields.addView(scan, new LinearLayout.LayoutParams(-1, -2));
         final EditText nickname = inviteField(fields, tr("Apelido"), tr("Como você aparecerá para o contato"));
         CheckBox anonymous = anonymousNickname(fields, nickname);
+        if (draft != null) { nickname.setText(draft.nickname); anonymous.setChecked(draft.anonymous); }
+        scan.setOnClickListener(view -> {
+            scannedInviteField = invitation;
+            scanDraft = new ScanDraft(nickname.getText().toString(), anonymous.isChecked(), invitation.getText().toString());
+            try { startActivityForResult(new Intent(this, InviteScanActivity.class), SCAN_INVITE); }
+            catch (RuntimeException unavailable) { scannedInviteField = null; scanDraft = null; alert(tr("Câmera indisponível"), tr("Não foi possível iniciar a leitura do QR neste aparelho.")); }
+        });
         CardDialog dialog = new CardBuilder().setTitle(tr("Aceitar convite"))
             .setMessage(tr("O nome do chat vem do apelido informado no convite.")).setView(scrollInviteFields(fields))
             .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Aceitar"), null).create();
@@ -778,6 +823,7 @@ public final class MainActivity extends Activity {
     private void confirmRelationAction(String title, String detail, String action) {
         final String id = conversation;
         showDialog(new CardBuilder().setTitle(title).setMessage(detail).setDanger().setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Confirmar"), (d, w) -> {
+            closeVoice();
             call(action, args("relation", id), result -> { if (result != null) { conversation = null; loadHome(); } }, false);
         }).create());
     }
@@ -896,34 +942,51 @@ public final class MainActivity extends Activity {
         if (recording != null) recording.cancel();
         if (!voiceSending && voiceData != null) { java.util.Arrays.fill(voiceData, (byte) 0); voiceData = null; }
     }
-    private void playVoiceMessage(String message) {
+    private void playVoiceMessage(String message, Button button) {
         final String relation = conversation;
         if (relation == null) return;
+        if (message.equals(playingMessage)) { stopVoicePlayer(); return; }
+        stopVoicePlayer();
+        final long generation = playbackGeneration;
+        playingMessage = message; playingButton = button; button.setText(tr("Parar áudio"));
         JSONObject input = args("relation", relation);
-        try { input.put("message", message); } catch (Exception impossible) { return; }
-        call("preview_voice", input, value -> {
-            if (value == null) return;
-            Object data = value.opt("audio");
-            if (!(data instanceof byte[])) return;
-            if (!activityVisible || !relation.equals(conversation)) { java.util.Arrays.fill((byte[]) data, (byte) 0); return; }
-            playVoice((byte[]) data, true);
-        }, false);
+        try { input.put("message", message); } catch (Exception impossible) { stopVoicePlayer(); return; }
+        call("audio_info", input, value -> {
+            if (generation != playbackGeneration) return;
+            if (!activityVisible || !relation.equals(conversation)) { stopVoicePlayer(); return; }
+            if (value == null) { stopVoicePlayer(); alert(tr("Áudio indisponível"), tr("Não foi possível abrir o áudio neste aparelho.")); return; }
+            try {
+                MediaDataSource source = new AttachmentAudioSource(backend, relation, message, value.getLong("size"), value.getInt("chunk_size"));
+                startVoicePlayer(source);
+            } catch (Exception error) { stopVoicePlayer(); alert(tr("Áudio indisponível"), tr("Não foi possível abrir o áudio neste aparelho.")); }
+        }, true);
     }
     private void playVoice(byte[] data, boolean owned) {
         stopVoicePlayer();
         if (owned) playbackOwned = data;
+        startVoicePlayer(new MediaDataSource() {
+            @Override public int readAt(long position, byte[] buffer, int offset, int size) throws java.io.IOException {
+                if (buffer == null || position < 0 || offset < 0 || size < 0 || size > buffer.length || offset > buffer.length - size)
+                    throw new java.io.IOException("Áudio indisponível");
+                if (size == 0) return 0;
+                if (position >= data.length) return -1;
+                int count = Math.min(size, data.length - (int) position);
+                System.arraycopy(data, (int) position, buffer, offset, count); return count;
+            }
+            @Override public long getSize() { return data.length; }
+            @Override public void close() { }
+        });
+    }
+    private void startVoicePlayer(MediaDataSource source) {
+        voiceSource = source;
         try {
             MediaPlayer player = new MediaPlayer(); voicePlayer = player;
-            player.setDataSource(new MediaDataSource() {
-                @Override public int readAt(long position, byte[] buffer, int offset, int size) {
-                    if (position >= data.length) return -1;
-                    int count = Math.min(size, data.length - (int) position);
-                    System.arraycopy(data, (int) position, buffer, offset, count); return count;
-                }
-                @Override public long getSize() { return data.length; }
-                @Override public void close() { }
+            player.setDataSource(source);
+            player.setOnPreparedListener(p -> {
+                if (voicePlayer != p) return;
+                try { p.start(); }
+                catch (RuntimeException error) { stopVoicePlayer(); alert(tr("Não foi possível concluir"), tr("Não foi possível reproduzir o áudio.")); }
             });
-            player.setOnPreparedListener(p -> { if (voicePlayer == p) p.start(); });
             player.setOnCompletionListener(p -> { if (voicePlayer == p) stopVoicePlayer(); });
             player.setOnErrorListener((p, what, extra) -> {
                 if (voicePlayer == p) { stopVoicePlayer(); alert(tr("Não foi possível concluir"), tr("Não foi possível reproduzir o áudio.")); }
@@ -935,8 +998,13 @@ public final class MainActivity extends Activity {
         }
     }
     private void stopVoicePlayer() {
+        playbackGeneration++;
+        MediaDataSource source = voiceSource; voiceSource = null;
+        if (source != null) try { source.close(); } catch (Exception ignored) { }
         MediaPlayer player = voicePlayer; voicePlayer = null;
         if (player != null) try { player.release(); } catch (RuntimeException ignored) { }
+        Button button = playingButton; playingButton = null; playingMessage = null;
+        if (button != null) button.setText(tr("Ouvir áudio"));
         if (playbackOwned != null) { java.util.Arrays.fill(playbackOwned, (byte) 0); playbackOwned = null; }
     }
     private void saveAttachment(String id, String name, String mime) {
@@ -953,6 +1021,7 @@ public final class MainActivity extends Activity {
         showDialog(new CardBuilder().setTitle(pending ? tr("Cancelar envio do arquivo?") : tr("Excluir arquivo deste aparelho?")).setDanger()
             .setMessage(pending ? tr("O arquivo será removido da fila e deste aplicativo. Se a transferência já estiver em andamento, o contato ainda poderá recebê-lo.") : tr("A cópia guardada neste aparelho será removida para liberar espaço. Isso não apaga a cópia do contato nem arquivos que você salvou fora do Privmsg."))
             .setNegativeButton(tr("Voltar"), null).setPositiveButton(pending ? tr("Cancelar envio") : tr("Excluir"), (d, w) -> {
+                if (id.equals(playingMessage)) stopVoicePlayer();
                 JSONObject input = args("relation", relation);
                 try { input.put("id", id); } catch (Exception ignored) { return; }
                 call("delete_attachment", input, value -> { if (value != null && relation.equals(conversation)) refreshConversation(); }, false);
@@ -960,6 +1029,22 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SCAN_INVITE) {
+            EditText field = scannedInviteField; scannedInviteField = null;
+            ScanDraft draft = scanDraft; scanDraft = null;
+            if (result != RESULT_OK || data == null) {
+                if (draft != null && (field == null || !field.isAttachedToWindow())) acceptInvite(null, draft);
+                return;
+            }
+            String invite = data.getStringExtra(InviteScanActivity.EXTRA_INVITE);
+            if (!InviteInput.looksComplete(invite)) {
+                if (draft != null && (field == null || !field.isAttachedToWindow())) acceptInvite(null, draft);
+                alert(tr("Convite inválido"), tr("O QR não contém um convite completo do Privmsg.")); return;
+            }
+            if (field != null && field.isAttachedToWindow()) field.setText(invite);
+            else acceptInvite(invite, draft);
+            return;
+        }
         if (request != PICK_ATTACHMENT && request != SAVE_ATTACHMENT) return;
         final String relation = pendingRelation, attachment = pendingAttachment;
         pendingRelation = null; pendingAttachment = null;
@@ -1192,7 +1277,8 @@ public final class MainActivity extends Activity {
                     quoted.setPadding(0, dp(4), 0, dp(4)); card.addView(quoted);
                 }
                 boolean attachment = "attachment".equals(item.optString("type"));
-                String content = attachment ? tr("Arquivo: ") + safeName(item.optString("name", tr("arquivo"))) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
+                boolean audioAttachment = attachment && safeMime(item.optString("mime", "application/octet-stream")).toLowerCase(java.util.Locale.ROOT).startsWith("audio/");
+                String content = attachment ? tr(audioAttachment ? "Áudio: " : "Arquivo: ") + safeName(item.optString("name", tr("arquivo"))) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
                 TextView line = text(content, 16, FG, false);
                 line.setPadding(0, dp(4), 0, 0); card.addView(line);
                 if (item.optString("id", "").matches("[a-f0-9]{64}")) {
@@ -1204,9 +1290,11 @@ public final class MainActivity extends Activity {
                     final String attachmentId = item.optString("id");
                     final String attachmentName = safeName(item.optString("name", tr("arquivo")));
                     final String attachmentMime = safeMime(item.optString("mime", "application/octet-stream"));
-                    if ("audio/wav".equals(attachmentMime)) {
-                        Button play = new Button(this); play.setAllCaps(false); play.setText(tr("Ouvir"));
-                        play.setOnClickListener(v -> playVoiceMessage(attachmentId)); card.addView(play);
+                    if (audioAttachment && AudioFormats.supports(attachmentMime)) {
+                        Button play = new Button(this); play.setAllCaps(false);
+                        play.setText(tr(attachmentId.equals(playingMessage) ? "Parar áudio" : "Ouvir áudio"));
+                        if (attachmentId.equals(playingMessage)) playingButton = play;
+                        play.setOnClickListener(v -> playVoiceMessage(attachmentId, play)); card.addView(play);
                     }
                     Button save = new Button(this); save.setAllCaps(false); save.setText(tr("Salvar arquivo"));
                     save.setOnClickListener(v -> saveAttachment(attachmentId, attachmentName, attachmentMime));

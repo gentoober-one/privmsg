@@ -17,7 +17,7 @@ import com.google.zxing.RGBLuminanceSource;
 import com.google.zxing.common.HybridBinarizer;
 
 public final class InviteUiProbe extends Instrumentation {
-    private static final String ACCEPT_ERROR = "Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se o Tor está disponível.";
+    private static final String ACCEPT_ERROR = "Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se a conexão está disponível.";
     private static final String NICKNAME = "Como você aparecerá para o contato";
     private static final String CHAT_NAME = "Como o contato aparecerá para você";
     private static final String NOSTR_CREATE_WARNING = "O Nostr usa o relay relay.nostr.net. Ele vê seu IP, horários e volume de tráfego e pode relacionar suas conversas pelo IP. O app tenta solicitar a exclusão e define expiração. O pedido pode falhar e o relay pode guardar cópias.";
@@ -93,7 +93,7 @@ public final class InviteUiProbe extends Instrumentation {
         Bundle result = new Bundle();
         try {
             Intent intent = new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivitySync(intent);
+            MainActivity mainActivity=(MainActivity)startActivitySync(intent);
             openInviteMenu("Aceitar convite");
             set(NICKNAME, "TesteSintetico");
             set("Cole o convite recebido", "privmsg1:incompleto");
@@ -144,6 +144,23 @@ public final class InviteUiProbe extends Instrumentation {
             String v3 = "privmsg3:" + Base64.getUrlEncoder().encodeToString(wrapper.getBytes(StandardCharsets.UTF_8));
             if (!InviteInput.looksComplete(v3) || InviteInput.looksComplete("privmsg3:incompleto"))
                 throw new Exception("v3 outer invitation validation failed");
+            openInviteMenu("Aceitar convite");
+            set(NICKNAME,"ApelidoTemporario");set("Cole o convite recebido",invite);
+            ActivityMonitor scanMonitor=addMonitor(InviteScanActivity.class.getName(),null,false);
+            click("Escanear QR");
+            InviteScanActivity scanner=(InviteScanActivity)waitForMonitorWithTimeout(scanMonitor,12000);
+            if(scanner==null)throw new Exception("scanner did not open");
+            // Recreate the stopped parent as happens during a configuration change.
+            runOnMainSync(()->mainActivity.recreate());
+            runOnMainSync(()->{scanner.setResult(android.app.Activity.RESULT_CANCELED);scanner.finish();});
+            assertText("ApelidoTemporario");assertText(invite);
+            scanMonitor=addMonitor(InviteScanActivity.class.getName(),null,false);
+            click("Escanear QR");
+            InviteScanActivity scanned=(InviteScanActivity)waitForMonitorWithTimeout(scanMonitor,12000);
+            if(scanned==null)throw new Exception("scanner did not reopen");
+            runOnMainSync(()->{scanned.setResult(android.app.Activity.RESULT_OK,new Intent().putExtra(InviteScanActivity.EXTRA_INVITE,v3));scanned.finish();});
+            assertText("ApelidoTemporario");assertText(v3);
+            removeMonitor(scanMonitor);click("Cancelar");
             openInviteMenu("Criar convite");
             AccessibilityNodeInfo tor = waitNode("Tor (padrão)", false);
             if (!tor.isCheckable() || !tor.isChecked()) throw new Exception("Tor was not the default transport");

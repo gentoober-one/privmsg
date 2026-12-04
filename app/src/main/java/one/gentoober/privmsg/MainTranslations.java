@@ -7,6 +7,15 @@ final class MainTranslations {
     static String translate(String text) {
         if (text == null) return null;
         switch (text) {
+            case "Áudio: ": return "Audio: ";
+            case "Ouvir áudio": return "Play audio";
+            case "Parar áudio": return "Stop audio";
+            case "Áudio indisponível": return "Audio unavailable";
+            case "Não foi possível abrir o áudio neste aparelho.": return "Could not open the audio on this device.";
+            case "Escanear QR": return "Scan QR";
+            case "Câmera indisponível": return "Camera unavailable";
+            case "Não foi possível iniciar a leitura do QR neste aparelho.": return "Could not start the QR scanner on this device.";
+            case "O QR não contém um convite completo do Privmsg.": return "The QR code does not contain a complete Privmsg invitation.";
             case "Preparando a relação e conectando. Pode levar alguns minutos.": return "Preparing the connection. This may take a few minutes.";
             case "Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se a conexão está disponível.": return "Could not accept the invitation. Check that it was copied in full, is still valid, and the connection is available.";
             case "Conexão": return "Connection";
