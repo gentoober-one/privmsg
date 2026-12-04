@@ -380,7 +380,7 @@ public final class OpenPgp {
     }
     private static void validate(JSONObject value, String sender, String recipient, String conversation, Set<String> types, int expectedVersion) throws IOException {
         fingerprint(sender); fingerprint(recipient);
-        if ((expectedVersion!=1 && expectedVersion!=2) || value == null || !(value.opt("v") instanceof Integer) || value.optInt("v", 0) != expectedVersion ||
+        if ((expectedVersion!=1 && expectedVersion!=2 && expectedVersion!=3) || value == null || !(value.opt("v") instanceof Integer) || value.optInt("v", 0) != expectedVersion ||
             conversation == null || !conversation.matches("[0-9a-f]{64}") || !conversation.equals(value.optString("conversation")) ||
             !sender.equals(value.optString("sender")) || !recipient.equals(value.optString("recipient")) ||
             types == null || !types.contains(value.optString("type")) || !value.optString("id").matches("[0-9a-f]{64}")) throw failure();

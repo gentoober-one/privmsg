@@ -2,6 +2,7 @@
 /dist/
 /.android-work/
 /app/src/main/jniLibs/
+/tools/nostr-transport/target/
 __pycache__/
 *.py[cod]
 *.keystore

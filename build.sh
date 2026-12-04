@@ -60,6 +60,26 @@ test -f "$ARTI_NOTICES/arti-arm64.sha256"
 EXPECTED_ARTI=$(awk 'NR==1 {print $1}' "$ARTI_NOTICES/arti-arm64.sha256")
 ACTUAL_ARTI=$(sha256sum "$WORK/lib/arm64-v8a/libarti.so" | awk '{print $1}')
 [ "$EXPECTED_ARTI" = "$ACTUAL_ARTI" ] || { echo 'Inventário Arti não corresponde ao binário.' >&2; exit 1; }
+# The optional Nostr transport is built from the locked source by default.
+# A caller may reuse an explicitly supplied matching binary and inventory.
+if [ -n "${PRIVMSG_NOSTR_ANDROID_BIN:-}" ]; then
+  test -f "$PRIVMSG_NOSTR_ANDROID_BIN"
+  NOSTR_BIN=$PRIVMSG_NOSTR_ANDROID_BIN
+  NOSTR_NOTICES=${PRIVMSG_NOSTR_LICENSE_INVENTORY:?Defina PRIVMSG_NOSTR_LICENSE_INVENTORY para o inventário correspondente ao binário}
+else
+  "$ROOT/prepare-nostr-transport.sh"
+  NOSTR_BIN="$ROOT/build/nostr-android/libnostr-transport.so"
+  NOSTR_NOTICES="$ROOT/build/nostr-android/licenses"
+fi
+test -f "$NOSTR_NOTICES/nostr-arm64.sha256"
+test -f "$NOSTR_NOTICES/Cargo.lock.sha256"
+EXPECTED_NOSTR=$(awk 'NR==1 {print $1}' "$NOSTR_NOTICES/nostr-arm64.sha256")
+ACTUAL_NOSTR=$(sha256sum "$NOSTR_BIN" | awk '{print $1}')
+[ "$EXPECTED_NOSTR" = "$ACTUAL_NOSTR" ] || { echo 'Inventário Nostr não corresponde ao binário.' >&2; exit 1; }
+EXPECTED_LOCK=$(awk 'NR==1 {print $1}' "$NOSTR_NOTICES/Cargo.lock.sha256")
+ACTUAL_LOCK=$(sha256sum "$ROOT/tools/nostr-transport/Cargo.lock" | awk '{print $1}')
+[ "$EXPECTED_LOCK" = "$ACTUAL_LOCK" ] || { echo 'Inventário Nostr não corresponde ao Cargo.lock.' >&2; exit 1; }
+cp "$NOSTR_BIN" "$WORK/lib/arm64-v8a/libnostr-transport.so"
 "$ROOT/prepare-arti-supervisor.sh"
 cp "$ROOT/build/arti-android/libarti-supervisor.so" "$WORK/lib/arm64-v8a/libarti-supervisor.so"
 unzip -p "$CACHE/tor.aar" classes.jar > "$WORK/tor.jar"
@@ -81,6 +101,10 @@ cp -R "$ROOT/app/src/main/assets/." "$WORK/assets/"
 cp "$ARTI_NOTICES"/dependencias.tsv "$ARTI_NOTICES"/pendencias.tsv "$ARTI_NOTICES"/avisos-fontes.tar.gz "$ARTI_NOTICES"/*.sha256 "$WORK/assets/licenses/arti/"
 cp "$ROOT/tools/licenses/arti/"LICENSE-* "$WORK/assets/licenses/arti/"
 cp "$ROOT/docs/licencas-arti.md" "$WORK/assets/licenses/arti/INVENTARIO.md"
+mkdir -p "$WORK/assets/licenses/nostr"
+cp "$NOSTR_NOTICES"/dependencias.tsv "$NOSTR_NOTICES"/pendencias.tsv "$NOSTR_NOTICES"/avisos-fontes.tar.gz \
+  "$NOSTR_NOTICES"/nostr-arm64.sha256 "$NOSTR_NOTICES"/Cargo.lock.sha256 "$WORK/assets/licenses/nostr/"
+cp "$ROOT/docs/licencas-nostr.md" "$WORK/assets/licenses/nostr/INVENTARIO.md"
 "$TOOLS/aapt" package -f -M "$ROOT/app/src/main/AndroidManifest.xml" -I "$SDK" -A "$WORK/assets" -S "$ROOT/app/src/main/res" -F "$ROOT/build/unsigned.apk"
 (cd "$WORK/dex" && zip -q -u "$ROOT/build/unsigned.apk" classes.dex)
 (cd "$WORK" && zip -q -r "$ROOT/build/unsigned.apk" lib)

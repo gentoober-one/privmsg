@@ -20,8 +20,15 @@ public final class InviteUiProbe extends Instrumentation {
     private static final String ACCEPT_ERROR = "Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se o Tor está disponível.";
     private static final String NICKNAME = "Como você aparecerá para o contato";
     private static final String CHAT_NAME = "Como o contato aparecerá para você";
+    private static final String NOSTR_CREATE_WARNING = "O Nostr usa o relay relay.nostr.net. Ele vê seu IP, horários e volume de tráfego e pode relacionar suas conversas pelo IP. O app tenta solicitar a exclusão e define expiração. O pedido pode falhar e o relay pode guardar cópias.";
+    private static final String NOSTR_ACCEPT_WARNING = "Esta conversa usará relay.nostr.net. O relay vê seu IP, horários e volume de tráfego e pode relacionar suas conversas pelo IP. O app tenta solicitar a exclusão e define expiração. O pedido pode falhar e o relay pode guardar cópias.";
     @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
-    private AccessibilityNodeInfo root() { return getUiAutomation().getRootInActiveWindow(); }
+    private AccessibilityNodeInfo root() {
+        AccessibilityNodeInfo node = getUiAutomation().getRootInActiveWindow();
+        // Never inspect or operate windows belonging to a different app.
+        if (node == null || node.getPackageName() == null || !"one.gentoober.inviteuitest".contentEquals(node.getPackageName())) return null;
+        return node;
+    }
     private AccessibilityNodeInfo find(AccessibilityNodeInfo node, String text, boolean hint) {
         if (node == null) return null;
         CharSequence value = hint ? node.getHintText() : node.getText();
@@ -51,6 +58,11 @@ public final class InviteUiProbe extends Instrumentation {
         if (!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) throw new Exception("set text failed");
     }
     private void assertText(String value) throws Exception { waitNode(value, false); }
+    private void back() throws Exception {
+        if (root() == null) throw new Exception("test app is not in the foreground");
+        if (!getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+            throw new Exception("test back action failed");
+    }
     private AccessibilityNodeInfo findDescription(AccessibilityNodeInfo node, String description) {
         if(node==null) return null;
         if(description.contentEquals(node.getContentDescription()==null?"":node.getContentDescription())) return node;
@@ -76,12 +88,6 @@ public final class InviteUiProbe extends Instrumentation {
         String recovered=new MultiFormatReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(width,height,pixels)))).getText();
         bitmap.recycle();
         if(!invite.equals(recovered))throw new Exception("QR roundtrip mismatch");
-    }
-    private void summarize(AccessibilityNodeInfo node, StringBuilder out) {
-        if (node == null) return;
-        CharSequence value = node.getText();
-        if (value != null && value.length() < 45) out.append("[").append(value).append("]");
-        for (int i = 0; i < node.getChildCount(); i++) summarize(node.getChild(i), out);
     }
     @Override public void onStart() {
         Bundle result = new Bundle();
@@ -135,6 +141,40 @@ public final class InviteUiProbe extends Instrumentation {
             if (BackendProvider.acceptCalls != 8 || !"accept_invite_v2".equals(BackendProvider.lastAction)) throw new Exception("v2 invite used wrong action");
             if (!BackendProvider.acceptRequest.optBoolean("anonymous") || BackendProvider.acceptRequest.has("nickname"))
                 throw new Exception("anonymous accept sent the typed nickname");
+            String v3 = "privmsg3:" + Base64.getUrlEncoder().encodeToString(wrapper.getBytes(StandardCharsets.UTF_8));
+            if (!InviteInput.looksComplete(v3) || InviteInput.looksComplete("privmsg3:incompleto"))
+                throw new Exception("v3 outer invitation validation failed");
+            openInviteMenu("Criar convite");
+            AccessibilityNodeInfo tor = waitNode("Tor (padrão)", false);
+            if (!tor.isCheckable() || !tor.isChecked()) throw new Exception("Tor was not the default transport");
+            if (find(root(), NOSTR_CREATE_WARNING, false) != null) throw new Exception("Nostr warning visible for Tor");
+            set(CHAT_NAME, "EnsaioNostr"); set(NICKNAME, "ApelidoNostr");
+            click("Nostr");
+            if (!waitNode("Nostr", false).isChecked()) throw new Exception("Nostr choice was not selected");
+            assertText(NOSTR_CREATE_WARNING);
+            if (waitNode("Convite com acesso restrito (experimental)", false).isEnabled())
+                throw new Exception("Tor-only restriction enabled for Nostr");
+            click("Tor (padrão)");
+            if (!waitNode("Convite com acesso restrito (experimental)", false).isEnabled() || find(root(), NOSTR_CREATE_WARNING, false) != null)
+                throw new Exception("switching back to Tor left Nostr controls active");
+            click("Nostr"); click("Criar");
+            waitNode("Convite privado", false);
+            if (!"create_invite_v3".equals(BackendProvider.lastCreateAction) || !"wss://relay.nostr.net".equals(BackendProvider.createRequest.optString("relay")))
+                throw new Exception("Nostr invite used wrong action or relay");
+            back();
+            waitDescription("Criar ou aceitar convite");
+            openInviteMenu("Aceitar convite");
+            set(NICKNAME, "PessoaSintetica"); set("Cole o convite recebido", v3);
+            int priorAcceptCalls = BackendProvider.acceptCalls;
+            click("Aceitar"); waitNode("Conexão Nostr", false); assertText(NOSTR_ACCEPT_WARNING);
+            if (BackendProvider.acceptCalls != priorAcceptCalls) throw new Exception("Nostr acceptance ran before confirmation");
+            click("Cancelar");
+            if (BackendProvider.acceptCalls != priorAcceptCalls) throw new Exception("cancelled Nostr invitation reached backend");
+            click("Aceitar"); waitNode("Conexão Nostr", false); click("Continuar");
+            waitDescription("Criar ou aceitar convite");
+            if (BackendProvider.acceptCalls != priorAcceptCalls + 1 || !"accept_invite_v3".equals(BackendProvider.lastAction)
+                || !v3.equals(BackendProvider.acceptRequest.optString("invite")))
+                throw new Exception("confirmed v3 invitation used wrong action");
             String v1=BackendProvider.syntheticInvite("privmsg1:"), v2=BackendProvider.syntheticInvite("privmsg2:");
             testQr(v1);testQr(v2);
             try { InviteQr.encode(v1+v1+v1);throw new Exception("oversized QR accepted"); }
@@ -148,18 +188,21 @@ public final class InviteUiProbe extends Instrumentation {
             waitNode("Convite privado",false);
             if (!"Pompom".equals(BackendProvider.createRequest.optString("alias")) || !"ContatoParaQR".equals(BackendProvider.createRequest.optString("nickname")))
                 throw new Exception("create mixed up the chat name and nickname");
+            if (!"create_invite".equals(BackendProvider.lastCreateAction) || BackendProvider.createRequest.has("relay"))
+                throw new Exception("default Tor invitation used an unexpected transport");
             click("Mostrar QR");waitDescription("QR do convite privado");
             click("Voltar");waitNode("Convite privado",false);click("Mostrar QR");waitDescription("QR do convite privado");click("Fechar");
             BackendProvider.oversized=true;
             openInviteMenu("Criar convite");set(CHAT_NAME,"ConviteGrande");click("Usar apelido aleatório");click("Criar");
             waitNode("Convite privado",false);click("Mostrar QR");waitNode("QR indisponível",false);
             waitNode("Copiar",false);waitNode("Compartilhar",false);
-            getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
-            result.putString("result", "PASS: chat name and nickname, anonymous accept, invite retry, v1/v2 routing, QR and sensitive clipboard metadata");
+            back();
+            result.putString("result", "PASS: chat name and nickname, anonymous accept, invite retry, Tor default, Nostr warning and confirmation, v1/v2/v3 routing, QR and sensitive clipboard metadata");
             finish(0, result);
         } catch (Throwable ex) {
-            StringBuilder summary = new StringBuilder(); summarize(root(), summary);
-            result.putString("error", ex.getClass().getSimpleName() + ": " + ex.getMessage() + " visible=" + summary);
+            // Do not inspect or log foreground content: the user may have
+            // switched to another application while this probe was running.
+            result.putString("error", ex.getClass().getSimpleName() + ": " + ex.getMessage());
             finish(1, result);
         }
     }

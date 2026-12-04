@@ -44,6 +44,8 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.ProgressBar;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -96,10 +98,10 @@ public final class MainActivity extends Activity {
         return result;
     }
     private void call(String action, JSONObject input, Result callback, boolean quiet) {
-        boolean acceptingInvite = "accept_invite".equals(action) || "accept_invite_v2".equals(action);
+        boolean acceptingInvite = "accept_invite".equals(action) || "accept_invite_v2".equals(action) || "accept_invite_v3".equals(action);
         if (!quiet) {
-            String detail = acceptingInvite || "create_invite".equals(action) || "create_invite_v2".equals(action)
-                    ? tr("Preparando a relação e conectando ao Tor. Pode levar alguns minutos.")
+            String detail = acceptingInvite || "create_invite".equals(action) || "create_invite_v2".equals(action) || "create_invite_v3".equals(action)
+                    ? tr("Preparando a relação e conectando. Pode levar alguns minutos.")
                     : tr("Aguarde um instante…");
             progress = progressCard(detail);
         }
@@ -118,7 +120,7 @@ public final class MainActivity extends Activity {
                     if (!quiet) {
                         if (acceptingInvite && failure != null) showInviteError(failure);
                         else alert(tr("Não foi possível concluir"), acceptingInvite
-                                ? tr("Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se o Tor está disponível.")
+                                ? tr("Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se a conexão está disponível.")
                                 : tr("Verifique a conexão e tente novamente. Os detalhes não foram registrados no aplicativo."));
                     }
                     callback.accept(null);
@@ -495,7 +497,7 @@ public final class MainActivity extends Activity {
             body.setPadding(dp(32), 0, dp(32), dp(24)); screen.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
             body.addView(logo(120), new LinearLayout.LayoutParams(dp(120), dp(120)));
             TextView title = text("Privmsg", 30, FG, true); title.setPadding(0, dp(24), 0, dp(8)); body.addView(title);
-            TextView info = text(tr("Mensagens cifradas com OpenPGP, entregues por serviços onion do Tor.\nSem telefone, e-mail ou nome civil."), 15, MUTED, false);
+            TextView info = text(tr("Mensagens cifradas com OpenPGP. Escolha uma conexão Tor ou Nostr ao criar uma conversa.\nSem telefone, e-mail ou nome civil."), 15, MUTED, false);
             info.setGravity(Gravity.CENTER); body.addView(info);
             TextView create = action(tr("Criar perfil"), () -> call("create_profile", new JSONObject(), value -> { if (value != null) loadHome(); }, false));
             create.setTextColor(BG); create.setBackground(ripple(shape(GREEN, dp(24)), shape(Color.WHITE, dp(24))));
@@ -575,9 +577,21 @@ public final class MainActivity extends Activity {
         final EditText alias = inviteField(fields, tr("Nome do chat"), tr("Como o contato aparecerá para você"));
         final EditText nickname = inviteField(fields, tr("Apelido"), tr("Como você aparecerá para o contato"));
         CheckBox anonymous = anonymousNickname(fields, nickname);
+        fields.addView(text(tr("Conexão"), 15, FG, true));
+        RadioGroup transports = new RadioGroup(this);
+        RadioButton tor = new RadioButton(this); tor.setId(View.generateViewId()); tor.setText(tr("Tor (padrão)")); tor.setTextColor(FG);
+        RadioButton nostr = new RadioButton(this); nostr.setId(View.generateViewId()); nostr.setText("Nostr"); nostr.setTextColor(FG);
+        transports.addView(tor); transports.addView(nostr); transports.check(tor.getId()); fields.addView(transports);
+        TextView nostrWarning = text(tr("O Nostr usa o relay relay.nostr.net. Ele vê seu IP, horários e volume de tráfego e pode relacionar suas conversas pelo IP. O app tenta solicitar a exclusão e define expiração. O pedido pode falhar e o relay pode guardar cópias."), 13, MUTED, false);
+        nostrWarning.setVisibility(View.GONE); fields.addView(nostrWarning);
         CheckBox restricted = new CheckBox(this);
         restricted.setText(tr("Convite com acesso restrito (experimental)"));
         fields.addView(restricted);
+        transports.setOnCheckedChangeListener((group, selected) -> {
+            boolean usingNostr = selected == nostr.getId();
+            nostrWarning.setVisibility(usingNostr ? View.VISIBLE : View.GONE);
+            restricted.setEnabled(!usingNostr);
+        });
         fields.addView(text(tr("Requer uma versão compatível. Quem tiver o convite pode tentar acessar o contato; compartilhe-o por um canal privado."), 13, MUTED, false));
         CardDialog dialog = new CardBuilder().setTitle(tr("Criar convite")).setView(scrollInviteFields(fields))
             .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Criar"), null).create();
@@ -590,9 +604,11 @@ public final class MainActivity extends Activity {
             }
             JSONObject request = args("alias", name);
             if (!addNickname(request, nickname, anonymous)) return;
+            boolean usingNostr = transports.getCheckedRadioButtonId() == nostr.getId();
+            if (usingNostr) try { request.put("relay", "wss://relay.nostr.net"); } catch (org.json.JSONException impossible) { return; }
             Button submit = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
             submit.setEnabled(false);
-            call(restricted.isChecked() ? "create_invite_v2" : "create_invite", request, result -> {
+            call(usingNostr ? "create_invite_v3" : restricted.isChecked() ? "create_invite_v2" : "create_invite", request, result -> {
                 if (result == null) { submit.setEnabled(true); return; }
                 String invite = result.optString("invite", "");
                 if (invite.isEmpty()) { submit.setEnabled(true); alert(tr("Convite indisponível"), tr("Não foi possível criar o convite.")); return; }
@@ -675,14 +691,23 @@ public final class MainActivity extends Activity {
             if (!InviteInput.looksComplete(code)) { alert(tr("Convite incompleto ou inválido"), tr("Confira se você copiou o convite inteiro e tente novamente.")); return; }
             JSONObject request = args("invite", code);
             if (!addNickname(request, nickname, anonymous)) return;
-            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(false);
-            call(code.startsWith("privmsg2:") ? "accept_invite_v2" : "accept_invite", request, result -> {
-                if (result == null) { dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(true); return; }
-                dialog.dismiss();
-                String id = result.optString("relation", ""); if (id.isEmpty()) loadHome(); else openConversation(id);
-            }, false);
+            if (code.startsWith("privmsg3:")) {
+                showDialog(new CardBuilder().setTitle(tr("Conexão Nostr"))
+                    .setMessage(tr("Esta conversa usará relay.nostr.net. O relay vê seu IP, horários e volume de tráfego e pode relacionar suas conversas pelo IP. O app tenta solicitar a exclusão e define expiração. O pedido pode falhar e o relay pode guardar cópias."))
+                    .setNegativeButton(tr("Cancelar"), null)
+                    .setPositiveButton(tr("Continuar"), (confirmation, which) -> acceptValidatedInvite(dialog, request, code)).create());
+            } else acceptValidatedInvite(dialog, request, code);
         }));
         showDialog(dialog);
+    }
+    private void acceptValidatedInvite(CardDialog dialog, JSONObject request, String code) {
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(false);
+        String action = code.startsWith("privmsg3:") ? "accept_invite_v3" : code.startsWith("privmsg2:") ? "accept_invite_v2" : "accept_invite";
+        call(action, request, result -> {
+            if (result == null) { dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(true); return; }
+            dialog.dismiss();
+            String id = result.optString("relation", ""); if (id.isEmpty()) loadHome(); else openConversation(id);
+        }, false);
     }
     private void openConversation(String id) {
         conversation = id;
@@ -777,7 +802,7 @@ public final class MainActivity extends Activity {
     private void pickAttachment() {
         if (conversation == null) return;
         showDialog(new CardBuilder().setTitle(tr("Enviar arquivo"))
-            .setMessage(tr("Escolha um arquivo, áudio ou vídeo de até 50 MiB. Para enviar e receber arquivos, as duas pessoas precisam usar a versão atualizada do Privmsg. A transferência pelo Tor pode demorar e exige os dois aplicativos conectados."))
+            .setMessage(tr("Escolha um arquivo, áudio ou vídeo de até 50 MiB. Para enviar e receber arquivos, as duas pessoas precisam usar a versão atualizada do Privmsg. A transferência pode demorar e exige os dois aplicativos conectados."))
             .setNegativeButton(tr("Cancelar"), null).setNeutralButton(tr("Gravar áudio"), (d, w) -> requestVoice()).setPositiveButton(tr("Escolher"), (d, w) -> {
                 pendingRelation = conversation; pendingAttachment = null;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");

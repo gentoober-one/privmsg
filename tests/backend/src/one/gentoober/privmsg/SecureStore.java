@@ -17,6 +17,7 @@ public final class SecureStore {
     static volatile String failPath;
     static volatile String lockedPath;
     static volatile boolean persistBeforeLockedFailure;
+    static final java.util.concurrent.atomic.AtomicInteger lockedSaveAttempts=new java.util.concurrent.atomic.AtomicInteger();
     static volatile String failMigrationPath, failMigrationRelation;
     static volatile boolean persistBeforeMigrationFailure;
     static final java.util.concurrent.CountDownLatch failure = new java.util.concurrent.CountDownLatch(1);
@@ -36,6 +37,7 @@ public final class SecureStore {
             }
         }
         if (path.equals(lockedPath)) {
+            lockedSaveAttempts.incrementAndGet();
             if (persistBeforeLockedFailure) files.put(path,state.toString());
             throw new java.io.IOException("synthetic locked store");
         }

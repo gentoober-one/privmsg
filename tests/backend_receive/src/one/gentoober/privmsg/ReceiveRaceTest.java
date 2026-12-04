@@ -45,10 +45,16 @@ public final class ReceiveRaceTest {
     static class Gate {
         final CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);final AtomicBoolean first=new AtomicBoolean();
         Gate(Context receiver,String id,String command){
+            this(receiver,id,command,15);
+        }
+        Gate(Context receiver,String id,String command,int seconds){
+            this(receiver,id,command,seconds,null);
+        }
+        Gate(Context receiver,String id,String command,int seconds,java.util.concurrent.atomic.AtomicReference<Thread> targetThread){
             String target=new File(receiver.getFilesDir(),"gpg-"+id).getAbsolutePath();
             GpgEngine.afterRun=(home,args)->{
-                if(home.equals(target)&&args.contains(command)&&first.compareAndSet(false,true)){
-                    entered.countDown();try{if(!release.await(15,TimeUnit.SECONDS))throw new IOException("gate timeout");}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException(e);}
+                if(home.equals(target)&&args.contains(command)&&(targetThread==null || targetThread.get()==Thread.currentThread())&&first.compareAndSet(false,true)){
+                    entered.countDown();try{if(!release.await(seconds,TimeUnit.SECONDS))throw new IOException("gate timeout");}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException(e);}
                 }
             };
         }

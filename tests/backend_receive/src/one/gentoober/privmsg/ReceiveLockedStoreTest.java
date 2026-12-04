@@ -13,6 +13,21 @@ import java.util.Map;
 /** Synthetic locked Keystore and real GnuPG: never ACK memory-only state. */
 public final class ReceiveLockedStoreTest {
     private static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
+    private static void quiescePump(AndroidBackend backend,String id) throws Exception {
+        Method cancel=AndroidBackend.class.getDeclaredMethod("cancelPump",String.class); cancel.setAccessible(true);
+        Field field=AndroidBackend.class.getDeclaredField("delivery"); field.setAccessible(true);
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+        while(System.nanoTime()<deadline) {
+            synchronized(backend) {
+                Map<?,?> slots=(Map<?,?>)field.get(backend); Object slot=slots.get(id);
+                if(slot==null) return;
+                Field running=slot.getClass().getDeclaredField("running"); running.setAccessible(true);
+                if(!running.getBoolean(slot)) { cancel.invoke(backend,id); return; }
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("agendador não ficou ocioso antes da barreira");
+    }
     private static void lockedScenario(AndroidBackend receiver, Context context, ReceiveRaceTest.Pair sender, int serial, boolean committed) throws Exception {
         byte[] frame=sender.frame(serial);
         String path=context.getFilesDir().toString();
@@ -60,8 +75,9 @@ public final class ReceiveLockedStoreTest {
         Method cancel=AndroidBackend.class.getDeclaredMethod("cancelPump",String.class); cancel.setAccessible(true); cancel.invoke(backend,peer.id);
         Field field=AndroidBackend.class.getDeclaredField("connections"); field.setAccessible(true);
         synchronized(backend) {
-            @SuppressWarnings("unchecked") Map<String,ArtiBackend> connections=(Map<String,ArtiBackend>)field.get(backend);
-            ArtiBackend old=connections.remove(peer.id); if(old!=null) old.close();
+            @SuppressWarnings("unchecked") Map<String,Object> connections=(Map<String,Object>)field.get(backend);
+            Object old=connections.remove(peer.id);
+            if(old!=null) { Method close=old.getClass().getDeclaredMethod("close"); close.setAccessible(true); close.invoke(old); }
         }
         TorBackend.networkSuspended=false; TorBackend.stallStartContext=context;
         TorBackend.stallStartEntered=new CountDownLatch(1); TorBackend.stallStartRelease=new CountDownLatch(1);
@@ -89,12 +105,19 @@ public final class ReceiveLockedStoreTest {
         lockedScenario(receiver,ctx,sender,311,true);
         // Failure after another message is durable but while its ACK is sealed:
         // returning that ACK is prohibited until state is readable again.
+        quiescePump(receiver,sender.id);
         byte[] first=sender.frame(312),second=sender.frame(313);
-        ReceiveRaceTest.Gate gate=new ReceiveRaceTest.Gate(ctx,sender.id,"--encrypt");
-        Future<byte[]> inFlight=ReceiveRaceTest.workers.submit(()->ReceiveRaceTest.receive(receiver,sender.id,first));
+        java.util.concurrent.atomic.AtomicReference<Thread> receivingThread=new java.util.concurrent.atomic.AtomicReference<>();
+        ReceiveRaceTest.Gate gate=new ReceiveRaceTest.Gate(ctx,sender.id,"--encrypt",60,receivingThread);
+        Future<byte[]> inFlight=ReceiveRaceTest.workers.submit(()->{receivingThread.set(Thread.currentThread());return ReceiveRaceTest.receive(receiver,sender.id,first);});
         gate.waitEntered(); SecureStore.lockedPath=ctx.getFilesDir().toString();
         try {
+            check(!inFlight.isDone(),"barreira não capturou a geração do ACK em teste");
+            int savesBefore=SecureStore.lockedSaveAttempts.get();
             BackendTest.reject(()->ReceiveRaceTest.receive(receiver,sender.id,second),"falha concorrente devolveu ACK");
+            check(SecureStore.lockedSaveAttempts.get()>savesBefore,"segunda recepção não chegou à falha de persistência");
+            Field uncertain=AndroidBackend.class.getDeclaredField("stateUncertain"); uncertain.setAccessible(true);
+            synchronized(receiver) { check(uncertain.getBoolean(receiver),"falha concorrente não deixou o estado incerto"); }
             gate.free(); ReceiveRaceTest.rejected(inFlight);
         } finally {gate.free(); SecureStore.lockedPath=null;}
         sender.verifyAck(ReceiveRaceTest.receive(receiver,sender.id,first),312);

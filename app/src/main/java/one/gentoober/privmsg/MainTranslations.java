@@ -7,6 +7,14 @@ final class MainTranslations {
     static String translate(String text) {
         if (text == null) return null;
         switch (text) {
+            case "Preparando a relação e conectando. Pode levar alguns minutos.": return "Preparing the connection. This may take a few minutes.";
+            case "Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se a conexão está disponível.": return "Could not accept the invitation. Check that it was copied in full, is still valid, and the connection is available.";
+            case "Conexão": return "Connection";
+            case "Tor (padrão)": return "Tor (default)";
+            case "Conexão Nostr": return "Nostr connection";
+            case "Mensagens cifradas com OpenPGP. Escolha uma conexão Tor ou Nostr ao criar uma conversa.\nSem telefone, e-mail ou nome civil.": return "OpenPGP-encrypted messages. Choose a Tor or Nostr connection when creating a chat.\nNo phone number, email, or legal name.";
+            case "O Nostr usa o relay relay.nostr.net. Ele vê seu IP, horários e volume de tráfego e pode relacionar suas conversas pelo IP. O app tenta solicitar a exclusão e define expiração. O pedido pode falhar e o relay pode guardar cópias.": return "Nostr uses the relay relay.nostr.net. It sees your IP address, connection times, and traffic volume and may link your chats using your IP. The app attempts to request deletion and sets an expiration. The request may fail and the relay may keep copies.";
+            case "Esta conversa usará relay.nostr.net. O relay vê seu IP, horários e volume de tráfego e pode relacionar suas conversas pelo IP. O app tenta solicitar a exclusão e define expiração. O pedido pode falhar e o relay pode guardar cópias.": return "This chat will use relay.nostr.net. The relay sees your IP address, connection times, and traffic volume and may link your chats using your IP. The app attempts to request deletion and sets an expiration. The request may fail and the relay may keep copies.";
             case "Preparando a relação e conectando ao Tor. Pode levar alguns minutos.": return "Preparing the connection and connecting to Tor. This may take a few minutes.";
             case "Aguarde um instante…": return "Please wait…";
             case "Não foi possível concluir": return "Unable to complete";
@@ -98,7 +106,7 @@ final class MainTranslations {
             case "Enviar": return "Send";
             case "Confirmar": return "Confirm";
             case "Enviar arquivo": return "Send file";
-            case "Escolha um arquivo, áudio ou vídeo de até 50 MiB. Para enviar e receber arquivos, as duas pessoas precisam usar a versão atualizada do Privmsg. A transferência pelo Tor pode demorar e exige os dois aplicativos conectados.": return "Choose a file, audio, or video up to 50 MiB. Both people need an updated version of Privmsg to send and receive files. Transfers over Tor can take time and both apps must be connected.";
+            case "Escolha um arquivo, áudio ou vídeo de até 50 MiB. Para enviar e receber arquivos, as duas pessoas precisam usar a versão atualizada do Privmsg. A transferência pode demorar e exige os dois aplicativos conectados.": return "Choose a file, audio, or video up to 50 MiB. Both people need an updated version of Privmsg to send and receive files. Transfers can take time and both apps must be connected.";
             case "Escolher": return "Choose";
             case "Seletor indisponível": return "Picker unavailable";
             case "Não foi possível escolher um arquivo neste aparelho.": return "Could not choose a file on this device.";

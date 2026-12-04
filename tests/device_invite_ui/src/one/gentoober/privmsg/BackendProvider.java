@@ -4,7 +4,7 @@ import org.json.JSONObject;
 import org.json.JSONArray;
 final class BackendProvider {
     static volatile int acceptCalls;
-    static volatile String lastAction;
+    static volatile String lastAction, lastCreateAction;
     static volatile JSONObject createRequest, acceptRequest;
     static volatile boolean oversized;
     static String syntheticInvite(String prefix) {
@@ -16,11 +16,12 @@ final class BackendProvider {
     static PrivmsgBackend create(Context context) {
         return (action, args) -> {
             if (action.equals("status")) return new JSONObject().put("ok",true).put("profile",true).put("contacts",new JSONArray());
-            if (action.equals("create_invite") || action.equals("create_invite_v2")) {
+            if (action.equals("create_invite") || action.equals("create_invite_v2") || action.equals("create_invite_v3")) {
+                lastCreateAction = action;
                 createRequest = args;
-                return new JSONObject().put("ok",true).put("invite",syntheticInvite(action.endsWith("_v2") ? "privmsg2:" : "privmsg1:") + (oversized ? syntheticInvite("") + syntheticInvite("") : ""));
+                return new JSONObject().put("ok",true).put("invite",syntheticInvite(action.endsWith("_v3") ? "privmsg3:" : action.endsWith("_v2") ? "privmsg2:" : "privmsg1:") + (oversized ? syntheticInvite("") + syntheticInvite("") : ""));
             }
-            if (action.equals("accept_invite") || action.equals("accept_invite_v2")) {
+            if (action.equals("accept_invite") || action.equals("accept_invite_v2") || action.equals("accept_invite_v3")) {
                 lastAction=action;
                 acceptRequest = args;
                 ++acceptCalls;
