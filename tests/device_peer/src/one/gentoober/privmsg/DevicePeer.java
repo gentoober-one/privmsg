@@ -76,7 +76,7 @@ public final class DevicePeer {
                     }
                     if (!(action.equals("status") || action.equals("create_profile") || action.equals("create_invite") || action.equals("create_invite_v2") ||
                             action.equals("accept_invite") || action.equals("accept_invite_v2") || action.equals("get_conversation") || action.equals("confirm_fingerprints") ||
-                            action.equals("send_message") || action.equals("send_attachment") || action.equals("save_attachment") || action.equals("delete_attachment") || action.equals("block") || action.equals("end"))) throw new IllegalArgumentException();
+                            action.equals("send_message") || action.equals("edit_message") || action.equals("mark_read") || action.equals("send_attachment") || action.equals("save_attachment") || action.equals("delete_attachment") || action.equals("block") || action.equals("end"))) throw new IllegalArgumentException();
                     AndroidBackend peer = peers.get(name);
                     if (peer == null) {
                         peer = new AndroidBackend(new Context(new File(root, name)));

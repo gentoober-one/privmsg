@@ -241,7 +241,8 @@ public final class OpenPgp {
         if (scratch == null || signed == null || signed.length == 0 || signed.length > MAX_CIPHER) throw failure();
         GpgEngine.Result r = scratch.run(Arrays.asList("--decrypt"), signed, MAX_KEY);
         if (r.stdout.length == 0 || r.stdout.length > MAX_KEY) throw failure();
-        validateJson(decodeUtf8(r.stdout));
+        try { validateJson(decodeUtf8(r.stdout)); }
+        catch (IOException malformed) { throw new AuthenticationFailure(); }
         return r.stdout;
     }
     public byte[] verifySigned(byte[] signed, String sender) throws IOException {

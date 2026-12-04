@@ -72,7 +72,8 @@ public final class MainActivity extends Activity {
     private TextView conversationTitle, conversationAvatar, stateLabel;
     private Button sendButton, verifyButton, attachButton;
     private EditText composer;
-    private String conversation, pendingRelation, pendingAttachment, replyingTo, voicePermissionRelation;
+    private volatile String conversation;
+    private String pendingRelation, pendingAttachment, replyingTo, voicePermissionRelation;
     private JSONObject currentConversation;
     private JSONObject pendingHomeStatus;
     // Only the last rendered snapshot is retained. State and controls are
@@ -82,9 +83,10 @@ public final class MainActivity extends Activity {
     private java.util.List<byte[]> renderedItemDigests;
     private java.util.Set<String> displayedMessageIds;
     private volatile boolean destroyed;
-    private boolean inFlightPoll, enableAfterPermission, scrollToLatest, homeMenuOpen, inviteUsedNoticeShown;
+    private boolean inFlightPoll, enableAfterPermission, scrollToLatest, homeMenuOpen, inviteUsedNoticeShown, messageSending;
     private boolean renderedEnglish;
     private Dialog progress;
+    private final java.util.Set<Dialog> progressDialogs = new java.util.HashSet<>();
     private CardDialog voiceDialog;
     private VoiceRecording voiceRecording;
     private byte[] voiceData, playbackOwned;
@@ -92,12 +94,48 @@ public final class MainActivity extends Activity {
     private MediaDataSource voiceSource;
     private String playingMessage;
     private Button playingButton;
+    private AudioWaveformView playingWaveform;
+    private TextView playingClock;
+    private boolean voicePrepared, voiceWantsPlayback;
     private long playbackGeneration;
+    // One bounded worker reads only visible audio messages. Waveforms and PCM
+    // never leave memory, and all cached amplitudes are cleared on pause.
+    private final java.util.concurrent.ThreadPoolExecutor waveformWorker = new java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        new java.util.concurrent.ArrayBlockingQueue<Runnable>(1), new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+    private final java.util.LinkedHashMap<String,VoiceWaveform.Result> waveformCache = new java.util.LinkedHashMap<String,VoiceWaveform.Result>(32,0.75f,true) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String,VoiceWaveform.Result> oldest) {
+            if (size() <= 32) return false;
+            java.util.Arrays.fill(oldest.getValue().peaks, 0f); waveformAttempted.remove(oldest.getKey()); return true;
+        }
+    };
+    private final java.util.Set<String> waveformAttempted = new java.util.HashSet<>();
+    private volatile long waveformGeneration;
+    private boolean waveformActive;
+    private final Runnable waveformScan = this::loadVisibleWaveform;
+    private final Runnable audioPlaybackTick = new Runnable() {
+        @Override public void run() {
+            if (voicePlayer == null || !voicePrepared || playingMessage == null) return;
+            try {
+                int duration = voicePlayer.getDuration(), position = voicePlayer.getCurrentPosition();
+                if (playingWaveform != null) playingWaveform.setProgress(duration > 0 ? (float)position / duration : 0f);
+                if (playingClock != null) playingClock.setText(formatAudioTime(position));
+                if (voiceWantsPlayback) main.postDelayed(this, 250);
+            } catch (RuntimeException ignored) { }
+        }
+    };
     private final Object voiceSendLock = new Object();
     private boolean voiceBackendActive;
     private EditText scannedInviteField;
     private ScanDraft scanDraft;
-    private boolean voiceSending, activityVisible;
+    private boolean voiceSending;
+    private volatile boolean activityVisible;
+    // The generation prevents an already queued UI job from marking messages
+    // after the Activity loses focus, pauses, or switches conversation.
+    private volatile long readVisibilityGeneration;
+    private boolean readDispatchBusy;
+    private final java.util.Map<String,Long> readReported = new java.util.HashMap<>();
+    private final Runnable visibleReadScan = this::reportVisibleMessages;
 
     private interface Result { void accept(JSONObject value); }
     private static final class ScanDraft {
@@ -113,11 +151,28 @@ public final class MainActivity extends Activity {
     private void call(String action, JSONObject input, Result callback, boolean quiet) {
         boolean acceptingInvite = "accept_invite".equals(action) || "accept_invite_v2".equals(action) || "accept_invite_v3".equals(action);
         boolean sendingVoice = "send_voice".equals(action);
+        boolean delayedMessageProgress = !quiet && "send_message".equals(action);
+        final java.util.concurrent.atomic.AtomicBoolean finished = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final Dialog[] ownedProgress = new Dialog[1];
+        final Runnable[] delayedProgress = new Runnable[1];
         if (!quiet) {
             String detail = acceptingInvite || "create_invite".equals(action) || "create_invite_v2".equals(action) || "create_invite_v3".equals(action)
                     ? tr("Preparando a relação e conectando. Pode levar alguns minutos.")
                     : tr("Aguarde um instante…");
-            progress = progressCard(detail);
+            if (delayedMessageProgress) {
+                delayedProgress[0] = () -> {
+                    if (!destroyed && !finished.get()) {
+                        ownedProgress[0] = progressCard(detail);
+                        progress = ownedProgress[0];
+                        progressDialogs.add(ownedProgress[0]);
+                    }
+                };
+                main.postDelayed(delayedProgress[0], 3000);
+            } else {
+                ownedProgress[0] = progressCard(detail);
+                progress = ownedProgress[0];
+                progressDialogs.add(ownedProgress[0]);
+            }
         }
         worker.execute(() -> {
             if (sendingVoice) synchronized (voiceSendLock) {
@@ -134,11 +189,17 @@ public final class MainActivity extends Activity {
                     voiceBackendActive = false;
                     if (destroyed) wipeVoiceDataLocked();
                 }
+                finished.set(true);
             }
             final JSONObject value = result;
             final String failure = errorCode;
             main.post(() -> {
-                if (!quiet && progress != null) { progress.dismiss(); progress = null; }
+                if (delayedProgress[0] != null) main.removeCallbacks(delayedProgress[0]);
+                if (ownedProgress[0] != null) {
+                    ownedProgress[0].dismiss();
+                    progressDialogs.remove(ownedProgress[0]);
+                    if (progress == ownedProgress[0]) progress = null;
+                }
                 if (destroyed) return;
                 if (value == null || !value.optBoolean("ok", false)) {
                     if (!quiet) {
@@ -243,17 +304,25 @@ public final class MainActivity extends Activity {
         }
         main.removeCallbacks(poll);
         main.postDelayed(poll, 5000);
+        scheduleVisibleReadReceipts();
+        scheduleVisibleWaveforms();
     }
-    @Override public void onPause() { activityVisible = false; main.removeCallbacks(poll); closeVoice(); super.onPause(); }
+    @Override public void onPause() { activityVisible = false; readVisibilityGeneration++; main.removeCallbacks(visibleReadScan); main.removeCallbacks(poll); clearWaveforms(); closeVoice(); super.onPause(); }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        readVisibilityGeneration++;
+        if (focused) scheduleVisibleReadReceipts(); else main.removeCallbacks(visibleReadScan);
+    }
     @Override public void onDestroy() {
         synchronized (voiceSendLock) { destroyed = true; if (!voiceBackendActive) wipeVoiceDataLocked(); }
-        closeVoice(); if (progress != null) { progress.dismiss(); progress = null; } main.removeCallbacksAndMessages(null); worker.shutdownNow(); super.onDestroy();
+        clearWaveforms(); closeVoice(); for (Dialog dialog : progressDialogs) dialog.dismiss(); progressDialogs.clear(); progress = null;
+        main.removeCallbacksAndMessages(null); waveformWorker.shutdownNow(); worker.shutdownNow(); super.onDestroy();
     }
     private void wipeVoiceDataLocked() {
         if (voiceData != null) { java.util.Arrays.fill(voiceData, (byte) 0); voiceData = null; }
     }
     @Override public void onBackPressed() {
-        if (conversation != null) { closeVoice(); conversation = null; loadHome(); } else super.onBackPressed();
+        if (conversation != null) { clearWaveforms(); closeVoice(); readVisibilityGeneration++; conversation = null; loadHome(); } else super.onBackPressed();
     }
     private int dp(int n) { return (int) (n * getResources().getDisplayMetrics().density + .5f); }
     static void applyContentInsets(View content) {
@@ -322,6 +391,28 @@ public final class MainActivity extends Activity {
         button.setTextColor(primary ? (danger ? Color.WHITE : BG) : MUTED);
         button.setBackground(ripple(primary ? shape(danger ? 0xFFFF6B7A : GREEN, dp(22)) : null, shape(Color.WHITE, dp(22))));
         return button;
+    }
+    private static ColorStateList checkedTint(int unchecked) {
+        return new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}}, new int[]{GREEN, unchecked});
+    }
+    /** Checkbox/radio in the app palette instead of the platform default. */
+    private <T extends android.widget.CompoundButton> T styledChoice(T choice, String label) {
+        choice.setText(label); choice.setTextColor(FG); choice.setTextSize(15);
+        choice.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        choice.setButtonTintList(checkedTint(MUTED)); choice.setMinHeight(dp(48));
+        if (choice.getId() == View.NO_ID) choice.setId(View.generateViewId());
+        return choice;
+    }
+    /** Small pill action used inside message bubbles and secondary bars. */
+    private Button chip(String label, boolean danger) {
+        Button chip = new Button(this); chip.setText(label); chip.setAllCaps(false); chip.setTextSize(13);
+        chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        chip.setTextColor(danger ? 0xFFFF6B7A : FG);
+        chip.setMinHeight(dp(36)); chip.setMinimumHeight(dp(36)); chip.setMinWidth(0); chip.setMinimumWidth(0);
+        chip.setPadding(dp(14), dp(6), dp(14), dp(6)); chip.setStateListAnimator(null);
+        GradientDrawable fill = shape(0x1AFFFFFF, dp(18)); fill.setStroke(dp(1), danger ? 0x55FF6B7A : 0x40B78CFF);
+        chip.setBackground(ripple(fill, shape(Color.WHITE, dp(18))));
+        return chip;
     }
     private final class CardDialog extends Dialog {
         private final java.util.Map<Integer, Button> buttons = new java.util.HashMap<>();
@@ -541,7 +632,7 @@ public final class MainActivity extends Activity {
         LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL); top.setPadding(dp(18), 0, dp(4), 0); top.setBackgroundColor(BAR);
         top.addView(logo(32), new LinearLayout.LayoutParams(dp(32), dp(32)));
         LinearLayout titles = new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL); titles.setPadding(dp(12), 0, 0, 0);
-        titles.addView(text("Privmsg", 18, FG, true)); titles.addView(text("Tor · OpenPGP", 13, GREEN, false));
+        titles.addView(text("Privmsg", 18, FG, true)); titles.addView(text("Tor · Nostr · OpenPGP", 13, GREEN, false));
         top.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         TextView more = action("⋮", () -> {}); more.setContentDescription(tr("Mais opções")); more.setOnClickListener(this::homeMenu); top.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
         screen.addView(top, new LinearLayout.LayoutParams(-1, dp(60)));
@@ -577,20 +668,20 @@ public final class MainActivity extends Activity {
         EditText field = input(hint);
         field.setId(View.generateViewId());
         TextView label = text(title, 14, FG, true);
+        label.setPadding(0, fields.getChildCount() == 0 ? 0 : dp(12), 0, dp(6));
         label.setLabelFor(field.getId());
         fields.addView(label);
         fields.addView(field);
         return field;
     }
     private CheckBox anonymousNickname(LinearLayout fields, EditText nickname) {
-        CheckBox anonymous = new CheckBox(this);
-        anonymous.setText(tr("Usar apelido aleatório"));
+        CheckBox anonymous = styledChoice(new CheckBox(this), tr("Usar apelido aleatório"));
         anonymous.setOnCheckedChangeListener((button, checked) -> nickname.setEnabled(!checked));
         fields.addView(anonymous);
         return anonymous;
     }
     private View scrollInviteFields(LinearLayout fields) {
-        fields.setPadding(dp(20), dp(8), dp(20), 0);
+        fields.setPadding(0, dp(4), 0, 0);
         fields.setOrientation(LinearLayout.VERTICAL);
         return fields;
     }
@@ -610,22 +701,24 @@ public final class MainActivity extends Activity {
         final EditText alias = inviteField(fields, tr("Nome do chat"), tr("Como o contato aparecerá para você"));
         final EditText nickname = inviteField(fields, tr("Apelido"), tr("Como você aparecerá para o contato"));
         CheckBox anonymous = anonymousNickname(fields, nickname);
-        fields.addView(text(tr("Conexão"), 15, FG, true));
+        TextView connectionLabel = text(tr("Conexão"), 14, FG, true); connectionLabel.setPadding(0, dp(12), 0, 0);
+        fields.addView(connectionLabel);
         RadioGroup transports = new RadioGroup(this);
-        RadioButton tor = new RadioButton(this); tor.setId(View.generateViewId()); tor.setText(tr("Tor (padrão)")); tor.setTextColor(FG);
-        RadioButton nostr = new RadioButton(this); nostr.setId(View.generateViewId()); nostr.setText("Nostr"); nostr.setTextColor(FG);
+        RadioButton tor = styledChoice(new RadioButton(this), tr("Tor (padrão)"));
+        RadioButton nostr = styledChoice(new RadioButton(this), "Nostr");
         transports.addView(tor); transports.addView(nostr); transports.check(tor.getId()); fields.addView(transports);
         TextView nostrWarning = text(tr("O Nostr usa o relay relay.nostr.net. Ele vê seu IP, horários e volume de tráfego e pode relacionar suas conversas pelo IP. O app tenta solicitar a exclusão e define expiração. O pedido pode falhar e o relay pode guardar cópias."), 13, MUTED, false);
+        nostrWarning.setLineSpacing(0, 1.15f); nostrWarning.setPadding(0, dp(2), 0, dp(4));
         nostrWarning.setVisibility(View.GONE); fields.addView(nostrWarning);
-        CheckBox restricted = new CheckBox(this);
-        restricted.setText(tr("Convite com acesso restrito (experimental)"));
+        CheckBox restricted = styledChoice(new CheckBox(this), tr("Convite com acesso restrito (experimental)"));
         fields.addView(restricted);
         transports.setOnCheckedChangeListener((group, selected) -> {
             boolean usingNostr = selected == nostr.getId();
             nostrWarning.setVisibility(usingNostr ? View.VISIBLE : View.GONE);
             restricted.setEnabled(!usingNostr);
         });
-        fields.addView(text(tr("Requer uma versão compatível. Quem tiver o convite pode tentar acessar o contato; compartilhe-o por um canal privado."), 13, MUTED, false));
+        TextView restrictedInfo = text(tr("Requer uma versão compatível. Quem tiver o convite pode tentar acessar o contato; compartilhe-o por um canal privado."), 13, MUTED, false);
+        restrictedInfo.setLineSpacing(0, 1.15f); fields.addView(restrictedInfo);
         CardDialog dialog = new CardBuilder().setTitle(tr("Criar convite")).setView(scrollInviteFields(fields))
             .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Criar"), null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -717,8 +810,29 @@ public final class MainActivity extends Activity {
         final EditText invitation = inviteField(fields, tr("Convite"), tr("Cole o convite recebido"));
         if (scanned != null) invitation.setText(scanned);
         else if (draft != null) invitation.setText(draft.invite);
+        invitation.addTextChangedListener(new android.text.TextWatcher() {
+            private boolean updating;
+            private int inserted;
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { if (!updating) inserted = count; }
+            @Override public void afterTextChanged(android.text.Editable text) {
+                if (updating || inserted <= 1) return;
+                String original = text.toString();
+                String cleaned = InviteInput.normalizeInsertion(original, inserted);
+                if (!original.equals(cleaned)) {
+                    updating = true;
+                    try { text.replace(0, text.length(), cleaned); }
+                    finally { updating = false; }
+                }
+                inserted = 0;
+            }
+        });
         Button scan = cardButton(tr("Escanear QR"), false, false);
-        fields.addView(scan, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams scanParams = new LinearLayout.LayoutParams(-1, -2); scanParams.setMargins(0, dp(8), 0, 0);
+        scan.setTextColor(GREEN);
+        GradientDrawable scanOutline = shape(Color.TRANSPARENT, dp(22)); scanOutline.setStroke(dp(1), 0x803DDC84);
+        scan.setBackground(ripple(scanOutline, shape(Color.WHITE, dp(22))));
+        fields.addView(scan, scanParams);
         final EditText nickname = inviteField(fields, tr("Apelido"), tr("Como você aparecerá para o contato"));
         CheckBox anonymous = anonymousNickname(fields, nickname);
         if (draft != null) { nickname.setText(draft.nickname); anonymous.setChecked(draft.anonymous); }
@@ -732,7 +846,8 @@ public final class MainActivity extends Activity {
             .setMessage(tr("O nome do chat vem do apelido informado no convite.")).setView(scrollInviteFields(fields))
             .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Aceitar"), null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String code = invitation.getText().toString().trim();
+            String code = InviteInput.normalize(invitation.getText().toString());
+            if (code != null && !code.equals(invitation.getText().toString())) invitation.setText(code);
             if (!InviteInput.looksComplete(code)) { alert(tr("Convite incompleto ou inválido"), tr("Confira se você copiou o convite inteiro e tente novamente.")); return; }
             JSONObject request = args("invite", code);
             if (!addNickname(request, nickname, anonymous)) return;
@@ -755,6 +870,9 @@ public final class MainActivity extends Activity {
         }, false);
     }
     private void openConversation(String id) {
+        clearWaveforms();
+        readVisibilityGeneration++;
+        readReported.clear();
         conversation = id;
         inviteUsedNoticeShown = false;
         currentConversation = null;
@@ -763,7 +881,7 @@ public final class MainActivity extends Activity {
         replyingTo = null; scrollToLatest = true;
         LinearLayout screen = screen();
         LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL); top.setBackgroundColor(BAR);
-        top.addView(action("←", () -> { closeVoice(); conversation = null; loadHome(); }), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        top.addView(action("←", () -> { clearWaveforms(); closeVoice(); readVisibilityGeneration++; conversation = null; loadHome(); }), new LinearLayout.LayoutParams(dp(48), dp(48)));
         conversationAvatar = avatar("?", 40);
         LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(40), dp(40));
         avatarParams.setMargins(0, 0, dp(12), 0); top.addView(conversationAvatar, avatarParams);
@@ -783,35 +901,52 @@ public final class MainActivity extends Activity {
         verifyButton.setOnClickListener(v -> verifyConversation()); verifyButton.setEnabled(false);
         verification.addView(verifyButton); LinearLayout.LayoutParams verifyParams = new LinearLayout.LayoutParams(-1, -2); verifyParams.setMargins(dp(12), dp(8), dp(12), dp(8)); screen.addView(verification, verifyParams);
         pageScroll = new ScrollView(this); pageScroll.setFillViewport(true);
+        pageScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> { scheduleVisibleReadReceipts(); scheduleVisibleWaveforms(); });
         pageScroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF120E1A, BG, 0xFF0A1410}));
         messages = new LinearLayout(this); messages.setOrientation(LinearLayout.VERTICAL); messages.setPadding(dp(8), dp(8), dp(8), dp(8)); pageScroll.addView(messages);
         screen.addView(pageScroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        replyPreview = new LinearLayout(this); replyPreview.setOrientation(LinearLayout.VERTICAL); replyPreview.setBackgroundColor(BAR);
-        replyDescription = text("", 14, MUTED, false); replyPreview.addView(replyDescription);
-        Button cancelReply = new Button(this); cancelReply.setText(tr("Cancelar resposta")); cancelReply.setAllCaps(false); cancelReply.setOnClickListener(v -> clearReply()); replyPreview.addView(cancelReply);
+        replyPreview = new LinearLayout(this); replyPreview.setOrientation(LinearLayout.HORIZONTAL); replyPreview.setGravity(Gravity.CENTER_VERTICAL);
+        replyPreview.setBackgroundColor(BAR); replyPreview.setPadding(dp(12), dp(8), dp(4), 0);
+        View replyAccent = new View(this); replyAccent.setBackground(shape(GREEN, dp(2)));
+        LinearLayout.LayoutParams accentParams = new LinearLayout.LayoutParams(dp(3), -1); accentParams.setMargins(0, 0, dp(10), 0);
+        replyPreview.addView(replyAccent, accentParams);
+        replyDescription = text("", 14, MUTED, false); replyDescription.setMaxLines(2); replyDescription.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        replyPreview.addView(replyDescription, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView cancelReply = action("✕", this::clearReply); cancelReply.setTextColor(MUTED); cancelReply.setContentDescription(tr("Cancelar resposta"));
+        replyPreview.addView(cancelReply, new LinearLayout.LayoutParams(dp(48), dp(48)));
         replyPreview.setVisibility(View.GONE); screen.addView(replyPreview);
         LinearLayout bar = new LinearLayout(this); bar.setOrientation(LinearLayout.HORIZONTAL); bar.setGravity(Gravity.BOTTOM);
         bar.setBackgroundColor(BAR); bar.setPadding(dp(8), dp(6), dp(8), dp(6));
-        attachButton = new Button(this); attachButton.setText("＋"); attachButton.setContentDescription(tr("Enviar arquivo, áudio ou vídeo"));
+        attachButton = new Button(this); attachButton.setText("+"); attachButton.setContentDescription(tr("Enviar arquivo, áudio ou vídeo"));
+        attachButton.setTextSize(22); attachButton.setMinWidth(0); attachButton.setMinimumWidth(0); attachButton.setMinHeight(0); attachButton.setMinimumHeight(0);
+        attachButton.setPadding(0, 0, 0, dp(2)); attachButton.setStateListAnimator(null);
         attachButton.setTextColor(FG); attachButton.setBackground(ripple(oval(SURFACE), oval(Color.WHITE)));
         attachButton.setOnClickListener(v -> pickAttachment()); attachButton.setEnabled(false);
-        bar.addView(attachButton, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout.LayoutParams attachParams = new LinearLayout.LayoutParams(dp(40), dp(40)); attachParams.setMargins(0, 0, dp(6), 0);
+        bar.addView(attachButton, attachParams);
         composer = input(tr("Escreva uma mensagem")); composer.setSingleLine(false); composer.setMaxLines(5);
         composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         composer.setPadding(dp(16), dp(11), dp(16), dp(11)); composer.setTextSize(16); composer.setMinHeight(dp(40));
         bar.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
         sendButton = new Button(this); sendButton.setAllCaps(false); sendButton.setText("➤"); sendButton.setContentDescription(tr("Enviar")); sendButton.setEnabled(false);
-        sendButton.setTextSize(18); sendButton.setMinWidth(0); sendButton.setMinimumWidth(0); sendButton.setPadding(dp(2), 0, 0, 0);
+        sendButton.setTextSize(18); sendButton.setMinWidth(0); sendButton.setMinimumWidth(0); sendButton.setMinHeight(0); sendButton.setMinimumHeight(0);
+        sendButton.setPadding(dp(2), 0, 0, 0); sendButton.setStateListAnimator(null);
         sendButton.setTextColor(BG); sendButton.setBackground(ripple(oval(GREEN), oval(Color.WHITE)));
         sendButton.setOnClickListener(v -> {
+            if (messageSending) return;
             String text = composer.getText().toString(); if (text.isEmpty()) return;
             JSONObject request = args("relation", conversation); try { request.put("text", text); } catch (Exception ignored) { return; }
             String replyAtSend = replyingTo;
             try { if (replyAtSend != null) request.put("reply_to", replyAtSend); } catch (Exception ignored) { return; }
             String idAtSend = conversation;
+            messageSending = true; sendButton.setEnabled(false);
             call("send_message", request, result -> {
+                messageSending = false;
+                if (conversation != null && currentConversation != null) updateConversation(currentConversation);
                 if (result != null && idAtSend.equals(conversation)) {
-                    composer.setText("");
+                    // The delayed indicator leaves the composer usable; do not
+                    // erase a new draft written while this message was queued.
+                    if (text.equals(composer.getText().toString())) composer.setText("");
                     if (java.util.Objects.equals(replyAtSend, replyingTo)) clearReply();
                     scrollToLatest = true; refreshConversation();
                 }
@@ -873,9 +1008,12 @@ public final class MainActivity extends Activity {
         LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
         TextView status = text(tr("Toque em Iniciar para gravar até 2 minutos."), 15, MUTED, false);
         body.addView(status);
-        CheckBox distorted = new CheckBox(this); distorted.setText(tr("Voz distorcida")); distorted.setTextColor(FG);
-        body.addView(distorted);
+        status.setLineSpacing(0, 1.2f);
+        CheckBox distorted = styledChoice(new CheckBox(this), tr("Voz distorcida"));
+        LinearLayout.LayoutParams distortedParams = new LinearLayout.LayoutParams(-1, -2); distortedParams.setMargins(0, dp(10), 0, 0);
+        body.addView(distorted, distortedParams);
         TextView explanation = text(tr("A voz fica mais grave e lenta. A distorção não garante anonimato."), 13, MUTED, false);
+        explanation.setLineSpacing(0, 1.15f);
         body.addView(explanation);
         CardDialog dialog = new CardBuilder().setTitle(tr("Gravar áudio")).setView(body)
             .setNegativeButton(tr("Cancelar"), null).setNeutralButton(tr("Ouvir"), null)
@@ -942,13 +1080,143 @@ public final class MainActivity extends Activity {
         if (recording != null) recording.cancel();
         if (!voiceSending && voiceData != null) { java.util.Arrays.fill(voiceData, (byte) 0); voiceData = null; }
     }
-    private void playVoiceMessage(String message, Button button) {
+    private static String formatAudioTime(long milliseconds) {
+        long seconds = Math.max(0, milliseconds / 1000);
+        return String.format(java.util.Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
+    }
+    private final class AudioWaveformView extends View {
+        final String message;
+        final TextView clock;
+        private float[] peaks;
+        private float progress;
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        AudioWaveformView(String message, TextView clock) {
+            super(MainActivity.this); this.message = message; this.clock = clock;
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+        }
+        void setPeaks(VoiceWaveform.Result result) {
+            peaks = result == null ? null : result.peaks;
+            if (result != null && !message.equals(playingMessage)) clock.setText(formatAudioTime(result.durationMillis));
+            invalidate();
+        }
+        void setProgress(float value) { progress = Math.max(0f, Math.min(1f, value)); invalidate(); }
+        @Override protected void onDraw(android.graphics.Canvas canvas) {
+            super.onDraw(canvas);
+            float middle = getHeight() / 2f;
+            if (peaks == null || peaks.length == 0) {
+                paint.setColor(0x668E859E); paint.setStrokeWidth(dp(2));
+                canvas.drawLine(dp(2), middle, Math.max(dp(2), getWidth() - dp(2)), middle, paint); return;
+            }
+            float step = (float)getWidth() / peaks.length;
+            paint.setStrokeWidth(Math.max(1f, Math.min(dp(2), step * .55f)));
+            for (int i=0; i<peaks.length; i++) {
+                float x = (i + .5f) * step;
+                float half = Math.max(dp(1), Math.min(1f, peaks[i]) * (getHeight() / 2f - dp(2)));
+                paint.setColor((i + .5f) / peaks.length <= progress ? GREEN : 0xFFC0B6CE);
+                canvas.drawLine(x, middle - half, x, middle + half, paint);
+            }
+        }
+    }
+    private AudioWaveformView findWaveform(View view) {
+        if (view instanceof AudioWaveformView) return (AudioWaveformView)view;
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup)view;
+            for (int i=0; i<group.getChildCount(); i++) {
+                AudioWaveformView found = findWaveform(group.getChildAt(i)); if (found != null) return found;
+            }
+        }
+        return null;
+    }
+    private void clearWaveforms() {
+        waveformGeneration++; waveformActive = false; main.removeCallbacks(waveformScan);
+        for (VoiceWaveform.Result result : waveformCache.values()) java.util.Arrays.fill(result.peaks, 0f);
+        waveformCache.clear(); waveformAttempted.clear();
+        if (messages != null) for (int i=0; i<messages.getChildCount(); i++) {
+            AudioWaveformView wave = findWaveform(messages.getChildAt(i)); if (wave != null) wave.setPeaks(null);
+        }
+    }
+    private void scheduleVisibleWaveforms() {
+        main.removeCallbacks(waveformScan);
+        if (!destroyed && activityVisible && conversation != null) main.postDelayed(waveformScan, 250);
+    }
+    private void loadVisibleWaveform() {
+        if (destroyed || !activityVisible || conversation == null || messages == null || waveformActive) return;
+        final String relation = conversation;
+        AudioWaveformView chosen = null;
+        for (int i=0; i<messages.getChildCount(); i++) {
+            AudioWaveformView wave = findWaveform(messages.getChildAt(i)); if (wave == null) continue;
+            android.graphics.Rect bounds = new android.graphics.Rect();
+            if (!wave.isShown() || !wave.getGlobalVisibleRect(bounds) || bounds.width() <= 0 || bounds.height() <= 0) continue;
+            VoiceWaveform.Result cached = waveformCache.get(wave.message);
+            if (cached != null) { wave.setPeaks(cached); continue; }
+            if (!waveformAttempted.contains(wave.message)) { chosen = wave; break; }
+        }
+        if (chosen == null) return;
+        final AudioWaveformView wave = chosen;
+        final String message = wave.message; final long generation = waveformGeneration;
+        waveformAttempted.add(message); waveformActive = true;
+        try {
+            waveformWorker.execute(() -> {
+                VoiceWaveform.Result result = null;
+                AttachmentAudioSource source = null;
+                try {
+                    if (destroyed || !activityVisible || generation != waveformGeneration || !relation.equals(conversation)) throw new java.io.IOException();
+                    JSONObject args = new JSONObject().put("relation", relation).put("message", message);
+                    JSONObject info = backend.call("audio_info", args);
+                    if (info == null || !info.optBoolean("ok")) throw new java.io.IOException();
+                    source = new AttachmentAudioSource(backend, relation, message, info.getLong("size"), info.getInt("chunk_size"));
+                    final AttachmentAudioSource input = source;
+                    result = VoiceWaveform.analyze(new VoiceWaveform.Reader() {
+                        @Override public long size() throws java.io.IOException { return input.getSize(); }
+                        @Override public int readAt(long offset, byte[] bytes, int start, int count) throws java.io.IOException {
+                            if (destroyed || !activityVisible || generation != waveformGeneration || !relation.equals(conversation)) throw new java.io.IOException();
+                            return input.readAt(offset, bytes, start, count);
+                        }
+                    });
+                } catch (Exception ignored) { }
+                finally { if (source != null) try { source.close(); } catch (Exception ignored) { } }
+                final VoiceWaveform.Result calculated = result;
+                main.post(() -> {
+                    if (generation != waveformGeneration || destroyed || !activityVisible || !relation.equals(conversation)) {
+                        if (calculated != null) java.util.Arrays.fill(calculated.peaks, 0f); return;
+                    }
+                    waveformActive = false;
+                    if (calculated != null) {
+                        waveformCache.put(message, calculated);
+                        if (wave.isAttachedToWindow()) wave.setPeaks(calculated);
+                    }
+                    scheduleVisibleWaveforms();
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException busy) {
+            waveformActive = false; waveformAttempted.remove(message);
+        }
+    }
+    private void setAudioButton(Button button, boolean playing) {
+        if (button == null) return;
+        button.setText(playing ? "❚❚" : "▶");
+        button.setContentDescription(tr(playing ? "Pausar áudio" : "Reproduzir áudio"));
+    }
+    private void playVoiceMessage(String message, Button button, AudioWaveformView wave, TextView clock) {
         final String relation = conversation;
         if (relation == null) return;
-        if (message.equals(playingMessage)) { stopVoicePlayer(); return; }
+        if (message.equals(playingMessage)) {
+            voiceWantsPlayback = !voiceWantsPlayback;
+            if (voicePrepared && voicePlayer != null) try {
+                if (voiceWantsPlayback) voicePlayer.start(); else voicePlayer.pause();
+            } catch (RuntimeException error) {
+                stopVoicePlayer(); alert(tr("Não foi possível concluir"), tr("Não foi possível reproduzir o áudio.")); return;
+            }
+            setAudioButton(button, voiceWantsPlayback);
+            main.removeCallbacks(audioPlaybackTick);
+            if (voicePrepared) main.post(audioPlaybackTick);
+            return;
+        }
         stopVoicePlayer();
         final long generation = playbackGeneration;
-        playingMessage = message; playingButton = button; button.setText(tr("Parar áudio"));
+        playingMessage = message; playingButton = button; playingWaveform = wave; playingClock = clock;
+        voiceWantsPlayback = true; setAudioButton(button, true);
         JSONObject input = args("relation", relation);
         try { input.put("message", message); } catch (Exception impossible) { stopVoicePlayer(); return; }
         call("audio_info", input, value -> {
@@ -963,6 +1231,7 @@ public final class MainActivity extends Activity {
     }
     private void playVoice(byte[] data, boolean owned) {
         stopVoicePlayer();
+        voiceWantsPlayback = true;
         if (owned) playbackOwned = data;
         startVoicePlayer(new MediaDataSource() {
             @Override public int readAt(long position, byte[] buffer, int offset, int size) throws java.io.IOException {
@@ -984,7 +1253,11 @@ public final class MainActivity extends Activity {
             player.setDataSource(source);
             player.setOnPreparedListener(p -> {
                 if (voicePlayer != p) return;
-                try { p.start(); }
+                voicePrepared = true;
+                try {
+                    if (playingClock != null) playingClock.setText(formatAudioTime(p.getDuration()));
+                    if (voiceWantsPlayback) { p.start(); if (playingMessage != null) main.post(audioPlaybackTick); }
+                }
                 catch (RuntimeException error) { stopVoicePlayer(); alert(tr("Não foi possível concluir"), tr("Não foi possível reproduzir o áudio.")); }
             });
             player.setOnCompletionListener(p -> { if (voicePlayer == p) stopVoicePlayer(); });
@@ -999,12 +1272,19 @@ public final class MainActivity extends Activity {
     }
     private void stopVoicePlayer() {
         playbackGeneration++;
+        main.removeCallbacks(audioPlaybackTick); voicePrepared = false; voiceWantsPlayback = false;
         MediaDataSource source = voiceSource; voiceSource = null;
         if (source != null) try { source.close(); } catch (Exception ignored) { }
         MediaPlayer player = voicePlayer; voicePlayer = null;
         if (player != null) try { player.release(); } catch (RuntimeException ignored) { }
         Button button = playingButton; playingButton = null; playingMessage = null;
-        if (button != null) button.setText(tr("Ouvir áudio"));
+        setAudioButton(button, false);
+        if (playingWaveform != null) {
+            playingWaveform.setProgress(0f);
+            VoiceWaveform.Result value = waveformCache.get(playingWaveform.message);
+            if (value != null && playingClock != null) playingClock.setText(formatAudioTime(value.durationMillis));
+        }
+        playingWaveform = null; playingClock = null;
         if (playbackOwned != null) { java.util.Arrays.fill(playbackOwned, (byte) 0); playbackOwned = null; }
     }
     private void saveAttachment(String id, String name, String mime) {
@@ -1036,7 +1316,7 @@ public final class MainActivity extends Activity {
                 if (draft != null && (field == null || !field.isAttachedToWindow())) acceptInvite(null, draft);
                 return;
             }
-            String invite = data.getStringExtra(InviteScanActivity.EXTRA_INVITE);
+            String invite = InviteInput.normalize(data.getStringExtra(InviteScanActivity.EXTRA_INVITE));
             if (!InviteInput.looksComplete(invite)) {
                 if (draft != null && (field == null || !field.isAttachedToWindow())) acceptInvite(null, draft);
                 alert(tr("Convite inválido"), tr("O QR não contém um convite completo do Privmsg.")); return;
@@ -1144,7 +1424,9 @@ public final class MainActivity extends Activity {
         if (replyPreview != null) replyPreview.setVisibility(View.GONE);
     }
     private String messageExcerpt(JSONObject item) {
-        String excerpt = "attachment".equals(item.optString("type"))
+        boolean attachment = "attachment".equals(item.optString("type"));
+        boolean audio = attachment && safeMime(item.optString("mime", "application/octet-stream")).toLowerCase(java.util.Locale.ROOT).startsWith("audio/");
+        String excerpt = audio ? tr("Áudio") : attachment
                 ? tr("Arquivo: ") + safeName(item.optString("name", tr("arquivo"))) : item.optString("text", "");
         excerpt = excerpt.replaceAll("[\\p{Cntrl}\\s]+", " ").trim();
         return excerpt.length() > 140 ? excerpt.substring(0, 140) + "…" : excerpt;
@@ -1171,29 +1453,143 @@ public final class MainActivity extends Activity {
         composer.requestFocus();
         pageScroll.post(() -> { if (conversation != null) pageScroll.fullScroll(View.FOCUS_DOWN); });
     }
+    private void copyMessage(JSONObject item) {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard == null) { alert(tr("Não foi possível copiar"), tr("Tente novamente.")); return; }
+        clipboard.setPrimaryClip(inviteClip(item.optString("text", ""), tr("Mensagem privada")));
+        android.widget.Toast.makeText(this, tr("Mensagem copiada"), android.widget.Toast.LENGTH_SHORT).show();
+    }
+    private void editMessage(JSONObject item) {
+        final String relation = conversation, id = item.optString("id", "");
+        if (relation == null || !id.matches("[a-f0-9]{64}") || !"out".equals(item.optString("direction"))
+                || "attachment".equals(item.optString("type"))) return;
+        EditText field = input(tr("Mensagem"));
+        field.setSingleLine(false); field.setMaxLines(8);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setText(item.optString("text", "")); field.setSelection(field.length());
+        CardDialog dialog = new CardBuilder().setTitle(tr("Editar mensagem")).setView(field)
+                .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Salvar"), null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String value = field.getText().toString();
+            if (value.isEmpty()) { field.setError(tr("Digite uma mensagem")); return; }
+            if (!relation.equals(conversation)) { dialog.dismiss(); return; }
+            JSONObject request = args("relation", relation);
+            try { request.put("id", id).put("text", value); } catch (Exception failure) { return; }
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(false);
+            call("edit_message", request, result -> {
+                if (result == null) { dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(true); return; }
+                dialog.dismiss();
+                if (relation.equals(conversation)) refreshConversation();
+            }, false);
+        }));
+        showDialog(dialog);
+    }
+    private void messageMenu(View card, JSONObject item) {
+        String id = item.optString("id", "");
+        if (!id.matches("[a-f0-9]{64}") || conversation == null) return;
+        boolean textMessage = !"attachment".equals(item.optString("type"));
+        if (!textMessage) {
+            String mime = safeMime(item.optString("mime", "application/octet-stream"));
+            if (mime.toLowerCase(java.util.Locale.ROOT).startsWith("audio/")) {
+                String name = safeName(item.optString("name", tr("arquivo")));
+                boolean pending = "out".equals(item.optString("direction")) && "queued".equals(item.optString("delivery", "waiting"));
+                popup(card, new String[]{tr("Responder"), tr("Salvar arquivo"), pending ? tr("Cancelar envio") : tr("Excluir arquivo")},
+                    new Runnable[]{() -> selectReply(item), () -> saveAttachment(id,name,mime), () -> deleteAttachment(id,pending)}, 2, false);
+            } else popup(card, new String[]{tr("Responder")}, new Runnable[]{() -> selectReply(item)}, Integer.MAX_VALUE, false);
+        } else if ("out".equals(item.optString("direction"))) {
+            popup(card, new String[]{tr("Copiar"), tr("Responder"), tr("Editar")},
+                    new Runnable[]{() -> copyMessage(item), () -> selectReply(item), () -> editMessage(item)}, Integer.MAX_VALUE, false);
+        } else {
+            popup(card, new String[]{tr("Copiar"), tr("Responder")},
+                    new Runnable[]{() -> copyMessage(item), () -> selectReply(item)}, Integer.MAX_VALUE, false);
+        }
+    }
     private void enableSwipeReply(View card, JSONObject item) {
+        final boolean[] longPressed = {false};
+        card.setOnLongClickListener(view -> { longPressed[0] = true; messageMenu(view, item); return true; });
         card.setOnTouchListener(new View.OnTouchListener() {
             private float startX, startY;
             private boolean swiping;
             @Override public boolean onTouch(View view, MotionEvent event) {
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        startX = event.getX(); startY = event.getY(); swiping = false; return true;
+                        startX = event.getX(); startY = event.getY(); swiping = false; longPressed[0] = false; return false;
                     case MotionEvent.ACTION_MOVE:
                         float dx = event.getX() - startX, dy = event.getY() - startY;
-                        if (dx < -dp(20) && Math.abs(dx) > Math.abs(dy) * 1.4f) {
-                            swiping = true; view.getParent().requestDisallowInterceptTouchEvent(true);
+                        if (!longPressed[0] && dx < -dp(20) && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                            swiping = true; view.cancelLongPress(); view.getParent().requestDisallowInterceptTouchEvent(true);
                         }
-                        return true;
+                        return swiping;
                     case MotionEvent.ACTION_UP:
                         if (swiping && event.getX() - startX < -dp(60)) selectReply(item);
-                        view.getParent().requestDisallowInterceptTouchEvent(false); return true;
+                        if (swiping) view.setPressed(false);
+                        view.getParent().requestDisallowInterceptTouchEvent(false); return swiping;
                     case MotionEvent.ACTION_CANCEL:
-                        view.getParent().requestDisallowInterceptTouchEvent(false); return true;
-                    default: return true;
+                        view.getParent().requestDisallowInterceptTouchEvent(false); return false;
+                    default: return false;
                 }
             }
         });
+    }
+    // Debounce scrolling so a passing sliver of a message does not count as
+    // being displayed. A receipt means the app displayed it, not proof that a
+    // person actually read it.
+    private void scheduleVisibleReadReceipts() {
+        main.removeCallbacks(visibleReadScan);
+        if (!destroyed && activityVisible && conversation != null)
+            main.postDelayed(visibleReadScan, 350);
+    }
+    private void reportVisibleMessages() {
+        final String relation = conversation;
+        if (destroyed || !activityVisible || relation == null || readDispatchBusy ||
+                pageScroll == null || messages == null || !hasWindowFocus()) return;
+        android.os.PowerManager power = (android.os.PowerManager)getSystemService(POWER_SERVICE);
+        android.app.KeyguardManager keyguard = (android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
+        if (power == null || !power.isInteractive() || keyguard == null || keyguard.isKeyguardLocked()) return;
+        org.json.JSONArray items = new org.json.JSONArray();
+        final java.util.Map<String,Long> reported = new java.util.HashMap<>();
+        for (int i = 0; i < messages.getChildCount() && items.length() < 100; i++) {
+            View row = messages.getChildAt(i);
+            if (!(row instanceof android.view.ViewGroup)) continue;
+            android.view.ViewGroup group = (android.view.ViewGroup)row;
+            if (group.getChildCount() == 0) continue;
+            View card = group.getChildAt(0);
+            Object tag = card.getTag();
+            if (!(tag instanceof JSONObject)) continue;
+            JSONObject item = (JSONObject)tag;
+            if (!"in".equals(item.optString("direction"))) continue;
+            String id = item.optString("id", "");
+            if (!id.matches("[a-f0-9]{64}")) continue;
+            long revision = item.optLong("edit_revision", 0);
+            if (revision < 0 || item.optLong("read_marked_revision", -1) >= revision ||
+                    (readReported.containsKey(id) && readReported.get(id) >= revision)) continue;
+            android.graphics.Rect visible = new android.graphics.Rect();
+            int neededHeight = Math.min(dp(64), Math.max(1, (card.getHeight() + 1) / 2));
+            if (!card.isShown() || !card.getGlobalVisibleRect(visible) || visible.width() <= 0 || visible.height() < neededHeight) continue;
+            try { items.put(new JSONObject().put("id", id).put("revision", revision)); reported.put(id, revision); }
+            catch (org.json.JSONException ignored) { }
+        }
+        if (items.length() == 0) return;
+        final JSONObject request = args("relation", relation);
+        try { request.put("items", items); } catch (org.json.JSONException ignored) { return; }
+        final long generation = readVisibilityGeneration;
+        readDispatchBusy = true;
+        try {
+            worker.execute(() -> {
+                boolean saved = false;
+                if (!destroyed && activityVisible && generation == readVisibilityGeneration && relation.equals(conversation)) {
+                    try { JSONObject result = backend.call("mark_read", request); saved = result != null && result.optBoolean("ok", false); }
+                    catch (Exception ignored) { }
+                }
+                final boolean completed = saved;
+                main.post(() -> {
+                    readDispatchBusy = false;
+                    if (completed && relation.equals(conversation)) readReported.putAll(reported);
+                    if (!destroyed && (generation != readVisibilityGeneration || (completed && items.length() == 100)))
+                        scheduleVisibleReadReceipts();
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { readDispatchBusy = false; }
     }
     private void updateConversation(JSONObject value) {
         currentConversation = value;
@@ -1215,7 +1611,7 @@ public final class MainActivity extends Activity {
         TextView currentAvatar = avatar(alias, 40);
         conversationAvatar.setText(currentAvatar.getText()); conversationAvatar.setBackground(currentAvatar.getBackground());
         stateLabel.setText(peerName.isEmpty() || peerName.equals(alias) ? stateText : stateText + tr("\nApelido do contato: ") + peerName);
-        sendButton.setEnabled(confirmed);
+        sendButton.setEnabled(confirmed && !messageSending);
         attachButton.setEnabled(confirmed);
         verifyButton.setEnabled(!state.equals("blocked") && !state.equals("key_changed") && !state.equals("awaiting_join") && !state.equals("identity_unavailable") && !state.equals("invite_expired") && !state.equals("invite_used") && !value.optBoolean("local_verified", false));
         final ScrollView scroll = pageScroll;
@@ -1228,15 +1624,24 @@ public final class MainActivity extends Activity {
             if (item == null) continue;
             String id = item.optString("id", "");
             if (id.isEmpty()) continue;
+            // A queued receipt can expire before it reaches the sender. The
+            // backend then removes its persisted marker, so allow another
+            // attempt while this same conversation remains open.
+            Long reported = readReported.get(id);
+            if ("in".equals(item.optString("direction")) && reported != null &&
+                    item.optLong("read_marked_revision", -1) < reported) readReported.remove(id);
             nextMessageIds.add(id);
             if (displayedMessageIds != null && !displayedMessageIds.contains(id)) shouldScroll = true;
         }
         displayedMessageIds = nextMessageIds;
+        // Serialize each item once; the list digest is derived from the item
+        // digests instead of serializing the whole list a second time.
+        java.util.List<byte[]> nextItems = itemDigests(list);
         byte[] digest = null;
-        try {
-            String serialized = list == null ? "[]" : list.toString();
-            if (serialized != null) digest = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(serialized.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (nextItems != null) try {
+            java.security.MessageDigest whole = java.security.MessageDigest.getInstance("SHA-256");
+            for (byte[] itemDigest : nextItems) { whole.update((byte) itemDigest.length); whole.update(itemDigest); }
+            digest = whole.digest();
         } catch (java.security.NoSuchAlgorithmException unavailable) {
             // Rebuild rather than risk keeping stale content on an unusual device.
         }
@@ -1247,7 +1652,6 @@ public final class MainActivity extends Activity {
             // Appending preserves the existing rows and scroll position. Any
             // changed/removed row, alias, or newly resolved quote requires a
             // full rebuild, because those can alter earlier message views.
-            java.util.List<byte[]> nextItems = itemDigests(list);
             int start = appendFrom(list, alias, nextItems);
             // If rendering fails midway, the next refresh must rebuild rather
             // than assume the partially changed view tree is complete.
@@ -1260,54 +1664,104 @@ public final class MainActivity extends Activity {
                 LinearLayout row = new LinearLayout(this);
                 row.setGravity(sent ? Gravity.END : Gravity.START);
                 LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
-                rowParams.setMargins(0, dp(5), 0, dp(5));
+                rowParams.setMargins(0, dp(2), 0, dp(2));
                 messages.addView(row, rowParams);
                 LinearLayout card = new LinearLayout(this);
                 card.setOrientation(LinearLayout.VERTICAL);
-                card.setPadding(dp(12), dp(9), dp(12), dp(9));
+                card.setTag(item);
+                card.setPadding(dp(10), dp(6), dp(10), dp(6));
                 card.setBackground(bubble(sent));
                 enableSwipeReply(card, item);
                 LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-2, -2);
-                if (sent) cardParams.setMargins(dp(28), 0, 0, 0); else cardParams.setMargins(0, 0, dp(28), 0);
+                int sideMargin = Math.max(dp(28), (int)(getResources().getDisplayMetrics().widthPixels * .16f));
+                if (sent) cardParams.setMargins(sideMargin, 0, 0, 0); else cardParams.setMargins(0, 0, sideMargin, 0);
                 row.addView(card, cardParams);
-                card.addView(text(sent ? tr("Você") : value.optString("alias", tr("Contato")), 12, MUTED, true));
+                if (!sent) card.addView(text(value.optString("alias", tr("Contato")), 12, MUTED, true));
                 String replyId = item.optString("reply_to", "");
                 if (!replyId.isEmpty()) {
                     TextView quoted = text("↳ " + replySummary(list, replyId, value.optString("alias", tr("Contato"))), 13, MUTED, false);
-                    quoted.setPadding(0, dp(4), 0, dp(4)); card.addView(quoted);
+                    quoted.setPadding(0, dp(2), 0, dp(2)); card.addView(quoted);
                 }
                 boolean attachment = "attachment".equals(item.optString("type"));
                 boolean audioAttachment = attachment && safeMime(item.optString("mime", "application/octet-stream")).toLowerCase(java.util.Locale.ROOT).startsWith("audio/");
-                String content = attachment ? tr(audioAttachment ? "Áudio: " : "Arquivo: ") + safeName(item.optString("name", tr("arquivo"))) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
-                TextView line = text(content, 16, FG, false);
-                line.setPadding(0, dp(4), 0, 0); card.addView(line);
-                if (item.optString("id", "").matches("[a-f0-9]{64}")) {
-                    TextView reply = text(tr("Responder"), 13, MUTED, true);
-                    reply.setPadding(0, dp(8), dp(8), dp(8));
-                    reply.setOnClickListener(v -> selectReply(item)); card.addView(reply);
+                if (!audioAttachment) {
+                    String content = attachment ? tr("Arquivo: ") + safeName(item.optString("name", tr("arquivo"))) + " (" + formatSize(item.optLong("size", 0)) + ")" : item.optString("text", "");
+                    TextView line = text(content, 16, FG, false);
+                    line.setPadding(0, dp(1), 0, 0); card.addView(line);
                 }
-                if (attachment && !item.optString("id").isEmpty()) {
+                if (audioAttachment && !item.optString("id").isEmpty()) {
+                    final String attachmentId = item.optString("id");
+                    final String attachmentMime = safeMime(item.optString("mime", "application/octet-stream"));
+                    LinearLayout audio = new LinearLayout(this); audio.setOrientation(LinearLayout.HORIZONTAL); audio.setGravity(Gravity.CENTER_VERTICAL);
+                    int width = Math.min(dp(236), (int)(getResources().getDisplayMetrics().widthPixels * .66f));
+                    card.addView(audio, new LinearLayout.LayoutParams(width, -2));
+                    Button play = new Button(this); play.setAllCaps(false); play.setTextSize(16);
+                    play.setMinWidth(0); play.setMinimumWidth(0); play.setMinHeight(0); play.setMinimumHeight(0);
+                    play.setPadding(0, 0, 0, 0); play.setStateListAnimator(null); play.setTextColor(BG);
+                    play.setBackground(ripple(oval(GREEN), oval(Color.WHITE)));
+                    play.setEnabled(AudioFormats.supports(attachmentMime));
+                    boolean active = attachmentId.equals(playingMessage);
+                    setAudioButton(play, active && voiceWantsPlayback);
+                    LinearLayout.LayoutParams playParams = new LinearLayout.LayoutParams(dp(44), dp(44)); playParams.setMargins(0, 0, dp(10), 0);
+                    audio.addView(play, playParams);
+                    LinearLayout timeline = new LinearLayout(this); timeline.setOrientation(LinearLayout.VERTICAL);
+                    TextView clock = text("--:--", 11, MUTED, false);
+                    AudioWaveformView wave = new AudioWaveformView(attachmentId, clock);
+                    timeline.addView(wave, new LinearLayout.LayoutParams(-1, dp(26)));
+                    timeline.addView(clock, new LinearLayout.LayoutParams(-1, -2));
+                    audio.addView(timeline, new LinearLayout.LayoutParams(0, -2, 1));
+                    VoiceWaveform.Result cached = waveformCache.get(attachmentId); if (cached != null) wave.setPeaks(cached);
+                    if (active) { playingButton = play; playingWaveform = wave; playingClock = clock; if (voicePrepared) main.post(audioPlaybackTick); }
+                    play.setOnClickListener(v -> playVoiceMessage(attachmentId, play, wave, clock));
+                    play.setOnLongClickListener(v -> { messageMenu(card, item); return true; });
+                } else if (attachment && !item.optString("id").isEmpty()) {
                     final String attachmentId = item.optString("id");
                     final String attachmentName = safeName(item.optString("name", tr("arquivo")));
                     final String attachmentMime = safeMime(item.optString("mime", "application/octet-stream"));
-                    if (audioAttachment && AudioFormats.supports(attachmentMime)) {
-                        Button play = new Button(this); play.setAllCaps(false);
-                        play.setText(tr(attachmentId.equals(playingMessage) ? "Parar áudio" : "Ouvir áudio"));
-                        if (attachmentId.equals(playingMessage)) playingButton = play;
-                        play.setOnClickListener(v -> playVoiceMessage(attachmentId, play)); card.addView(play);
-                    }
-                    Button save = new Button(this); save.setAllCaps(false); save.setText(tr("Salvar arquivo"));
+                    LinearLayout chips = new LinearLayout(this); chips.setOrientation(LinearLayout.VERTICAL);
+                    chips.setPadding(0, dp(6), 0, 0);
+                    Button save = chip(tr("Salvar arquivo"), false);
                     save.setOnClickListener(v -> saveAttachment(attachmentId, attachmentName, attachmentMime));
-                    card.addView(save);
+                    addChip(chips, save);
                     String deliveryState = item.optString("delivery", "waiting");
                     boolean pending = sent && deliveryState.equals("queued");
-                    Button remove = new Button(this); remove.setAllCaps(false); remove.setText(pending ? tr("Cancelar envio") : tr("Excluir arquivo"));
+                    Button remove = chip(pending ? tr("Cancelar envio") : tr("Excluir arquivo"), true);
                     remove.setOnClickListener(v -> deleteAttachment(attachmentId, pending));
-                    card.addView(remove);
+                    addChip(chips, remove);
+                    card.addView(chips);
                 }
-                if (sent) {
-                    TextView delivery = text(displayState(item.optString("delivery", "waiting")), 12, MUTED, false);
-                    delivery.setPadding(0, dp(4), 0, 0); delivery.setGravity(Gravity.END); card.addView(delivery);
+                if (sent || item.optBoolean("edited", false)) {
+                    String detail = item.optBoolean("edited", false) ? tr("Editada") : "";
+                    String accessibleDetail = detail;
+                    boolean pendingEdit = false;
+                    if (sent && item.optBoolean("edited", false)) {
+                        String editDelivery = item.optString("edit_delivery", "");
+                        if ("queued".equals(editDelivery)) { detail += " · " + tr("Edição pendente"); pendingEdit = true; }
+                        else if ("expired".equals(editDelivery)) { detail += " · " + tr("Edição expirada"); pendingEdit = true; }
+                    }
+                    if (sent && !pendingEdit) {
+                        String deliveryState = item.optString("delivery", "waiting");
+                        String status = displayState(deliveryState);
+                        String accessibleStatus = status;
+                        if ("delivered".equals(deliveryState)) {
+                            boolean read = item.optBoolean("read", false);
+                            status = read ? "✓✓" : "✓";
+                            accessibleStatus = tr(read ? "Lida" : "Entregue");
+                        }
+                        if (attachment && "queued".equals(deliveryState)) {
+                            JSONArray parts = item.optJSONArray("part_ids");
+                            int confirmedParts = item.optInt("next_part", -1);
+                            status = tr("Pendente");
+                            if (parts != null && parts.length() > 0 && confirmedParts >= 0 && confirmedParts <= parts.length())
+                                status = String.format(java.util.Locale.getDefault(), tr("Pendente · %1$d de %2$d partes confirmadas"), confirmedParts, parts.length());
+                            accessibleStatus = status;
+                        }
+                        detail += (detail.isEmpty() ? "" : " · ") + status;
+                        accessibleDetail += (accessibleDetail.isEmpty() ? "" : " · ") + accessibleStatus;
+                    }
+                    TextView delivery = text(detail, 11, MUTED, false);
+                    if (!pendingEdit && sent) delivery.setContentDescription(accessibleDetail);
+                    delivery.setPadding(0, dp(1), 0, 0); delivery.setGravity(Gravity.END); card.addView(delivery);
                 }
             }
             // Save only after the view tree was built completely.
@@ -1322,6 +1776,12 @@ public final class MainActivity extends Activity {
                     scroll.fullScroll(View.FOCUS_DOWN);
             });
         }
+        scheduleVisibleReadReceipts();
+        scheduleVisibleWaveforms();
+    }
+    private void addChip(LinearLayout chips, Button chip) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.setMargins(0, dp(3), 0, dp(3));
+        chips.addView(chip, params);
     }
     private java.util.List<byte[]> itemDigests(JSONArray list) {
         try {

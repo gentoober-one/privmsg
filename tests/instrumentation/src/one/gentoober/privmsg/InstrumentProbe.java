@@ -68,7 +68,7 @@ public final class InstrumentProbe extends Instrumentation {
             if (!EXPECTED_PACKAGE.equals(context.getPackageName()) || !EXPECTED_PACKAGE.equals(getContext().getPackageName()))
                 throw new SecurityException("test package mismatch");
             final AndroidBackend backend = new AndroidBackend(context);
-            final Set<String> allowed = new HashSet<>(Arrays.asList("status", "create_profile", "create_invite", "accept_invite", "create_invite_v2", "accept_invite_v2", "get_conversation", "confirm_fingerprints", "send_message", "send_attachment", "save_attachment", "delete_attachment", "block", "end"));
+            final Set<String> allowed = new HashSet<>(Arrays.asList("status", "create_profile", "create_invite", "accept_invite", "create_invite_v2", "accept_invite_v2", "get_conversation", "confirm_fingerprints", "send_message", "edit_message", "mark_read", "send_attachment", "save_attachment", "delete_attachment", "block", "end"));
             try (LocalServerSocket listener = new LocalServerSocket("privmsg-instrument-" + token)) {
                 Bundle status = new Bundle(); status.putString("result", "READY"); sendStatus(1, status);
                 boolean running = true;

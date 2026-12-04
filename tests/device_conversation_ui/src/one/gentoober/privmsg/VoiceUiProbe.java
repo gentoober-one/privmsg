@@ -2,15 +2,23 @@ package one.gentoober.privmsg;
 
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.inspector.WindowInspector;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.io.FileOutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CountDownLatch;
@@ -34,19 +42,51 @@ public final class VoiceUiProbe extends Instrumentation {
     private void invoke(String name,Class<?> type,Object value)throws Exception { Method m=MainActivity.class.getDeclaredMethod(name,type);m.setAccessible(true);m.invoke(activity,value); }
     private static String id(char ch) { return new String(new char[64]).replace('\0',ch); }
     private static Button button(View view,String text) {
-        if(view instanceof Button && text.contentEquals(((Button)view).getText()))return (Button)view;
+        if(view instanceof Button && (text.contentEquals(((Button)view).getText()) || text.contentEquals(view.getContentDescription()==null?"":view.getContentDescription())))return (Button)view;
         if(view instanceof ViewGroup) { ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++){Button found=button(group.getChildAt(i),text);if(found!=null)return found;} }
         return null;
     }
-    private void waitPlaying(String expectedMessage,int expectedCount)throws Exception {
+    private static View text(View view,String value) {
+        if(view instanceof TextView && ((TextView)view).getText().toString().contains(value))return view;
+        if(view instanceof ViewGroup) {ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++){View found=text(group.getChildAt(i),value);if(found!=null)return found;}}
+        return null;
+    }
+    private static View waveform(View view) {
+        if(view.getClass().getSimpleName().equals("AudioWaveformView"))return view;
+        if(view instanceof ViewGroup) {ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++){View found=waveform(group.getChildAt(i));if(found!=null)return found;}}
+        return null;
+    }
+    private void waitPlaying(String expectedMessage)throws Exception {
         long deadline=SystemClock.elapsedRealtime()+15000;
         while(SystemClock.elapsedRealtime()<deadline) {
             AtomicBoolean playing=new AtomicBoolean();
-            ui(()->{MediaPlayer player=(MediaPlayer)field("voicePlayer"); if(player!=null)try{playing.set(player.isPlaying());}catch(IllegalStateException ignored){} });
-            if(BackendProvider.voicePreviews>=expectedCount && expectedMessage.equals(BackendProvider.lastVoiceMessage) && playing.get()) return;
+            ui(()->{MediaPlayer player=(MediaPlayer)field("voicePlayer"); if(player!=null && expectedMessage.equals(field("playingMessage")))try{playing.set(player.isPlaying());}catch(IllegalStateException ignored){} });
+            if(playing.get()) return;
             SystemClock.sleep(100);
         }
         throw new Exception("voice playback did not start for expected message");
+    }
+    private View card(LinearLayout box,int index) {return ((ViewGroup)box.getChildAt(index)).getChildAt(0);}
+    private void longPress(View card) throws Exception {
+        int[] xy=new int[2];
+        ui(()->{ScrollView scroll=(ScrollView)field("pageScroll");scroll.smoothScrollTo(0,card.getTop());});
+        SystemClock.sleep(500);waitForIdleSync();
+        ui(()->card.getLocationOnScreen(xy));
+        float x=xy[0]+card.getWidth()*.75f,y=xy[1]+card.getHeight()/2f;
+        long down=SystemClock.uptimeMillis();MotionEvent start=MotionEvent.obtain(down,down,MotionEvent.ACTION_DOWN,x,y,0);
+        try{sendPointerSync(start);}finally{start.recycle();}
+        SystemClock.sleep(ViewConfiguration.getLongPressTimeout()+300);
+        MotionEvent end=MotionEvent.obtain(down,SystemClock.uptimeMillis(),MotionEvent.ACTION_UP,x,y,0);
+        try{sendPointerSync(end);}finally{end.recycle();} waitForIdleSync();
+    }
+    private View windowWith(String label) {
+        for(View root:WindowInspector.getGlobalWindowViews())if(text(root,label)!=null)return root;
+        return null;
+    }
+    private View audioMenu() {
+        for(View root:WindowInspector.getGlobalWindowViews())
+            if(text(root,"Salvar arquivo")!=null && text(root,"Responder")!=null && text(root,"Excluir arquivo")!=null)return root;
+        return null;
     }
     @Override public void onStart() {
         Bundle result=new Bundle();
@@ -63,27 +103,88 @@ public final class VoiceUiProbe extends Instrumentation {
             messages.put(new JSONObject().put("id",incoming).put("direction","in").put("type","attachment").put("name","Áudio.wav").put("mime","audio/wav").put("size",288044));
             messages.put(new JSONObject().put("id",m4a).put("direction","in").put("type","attachment").put("name","sintetico.m4a").put("mime","audio/mp4").put("size",BackendProvider.fixture(getTargetContext(),m4a).length));
             messages.put(new JSONObject().put("id",ogg).put("direction","in").put("type","attachment").put("name","sintetico.ogg").put("mime","audio/ogg").put("size",BackendProvider.fixture(getTargetContext(),ogg).length));
+            messages.put(new JSONObject().put("id",id('1')).put("direction","in").put("text","Texto sintético preservado"));
+            messages.put(new JSONObject().put("id",id('2')).put("direction","in").put("type","attachment").put("name","documento.pdf").put("mime","application/pdf").put("size",12));
             JSONObject view=new JSONObject().put("alias","Sintético").put("state","verified").put("local_verified",true).put("peer_verified",true).put("messages",messages);
             AtomicReference<LinearLayout> messageBox=new AtomicReference<>();
             ui(()->{
                 invoke("updateConversation",JSONObject.class,view);
                 LinearLayout box=(LinearLayout)field("messages");messageBox.set(box);
-                check(box.getChildCount()==4,"unexpected message count");
+                check(box.getChildCount()==6,"unexpected message count");
                 for(int i=0;i<4;i++) {
-                    check(button(box.getChildAt(i),"Ouvir áudio")!=null,"play control absent for audio "+i);
-                    check(button(box.getChildAt(i),"Salvar arquivo")!=null,"save option absent for audio "+i);
+                    View row=box.getChildAt(i);
+                    check(button(row,"Reproduzir áudio")!=null,"play control absent for audio "+i);
+                    check(waveform(row)!=null,"waveform absent for audio "+i);
+                    check(text(row,"Áudio.wav")==null && text(row,"sintetico.m4a")==null && text(row,"sintetico.ogg")==null,"audio filename visible");
+                    check(button(row,"Salvar arquivo")==null && button(row,"Excluir arquivo")==null,"multiple attachment buttons still visible");
                 }
+                check(text(box.getChildAt(4),"Texto sintético preservado")!=null,"text layout changed");
+                check(text(box.getChildAt(5),"documento.pdf")!=null && button(box.getChildAt(5),"Salvar arquivo")!=null,"generic file layout changed");
+            });
+            // Verify that actions remain available without visibly occupying a
+            // row in each audio bubble. No real file or clipboard is accessed.
+            AtomicReference<View> audioCard=new AtomicReference<>();
+            ui(()->audioCard.set(card(messageBox.get(),1)));
+            longPress(audioCard.get());
+            ui(()->{View menu=audioMenu();check(menu!=null,"audio long-press actions absent");});
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);waitForIdleSync();
+            long waveDeadline=SystemClock.uptimeMillis()+15000;
+            boolean waveformLoaded=false;
+            while(SystemClock.uptimeMillis()<waveDeadline) {
+                AtomicReference<float[]> samples=new AtomicReference<>();
+                ui(()->{View wave=waveform(audioCard.get());Field peaks=wave.getClass().getDeclaredField("peaks");peaks.setAccessible(true);samples.set((float[])peaks.get(wave));});
+                if(samples.get()!=null) {
+                    float low=Float.MAX_VALUE,high=0f;for(float peak:samples.get()){low=Math.min(low,peak);high=Math.max(high,peak);}
+                    check(samples.get().length==48 && high>low && high>0f,"waveform did not reflect synthetic signal");
+                    waveformLoaded=true;break;
+                }
+                SystemClock.sleep(100);
+            }
+            check(waveformLoaded,"real PCM waveform was not computed for received audio");
+            // Render only this synthetic Activity's own view hierarchy to its
+            // private app storage; this never captures the device screen or
+            // another app, and the package is removed after the test.
+            ui(()->{
+                View root=activity.getWindow().getDecorView();
+                Bitmap image=Bitmap.createBitmap(root.getWidth(),root.getHeight(),Bitmap.Config.ARGB_8888);
+                try {root.draw(new Canvas(image));try(FileOutputStream out=getTargetContext().openFileOutput("synthetic-audio.png",0)){image.compress(Bitmap.CompressFormat.PNG,100,out);}}
+                finally {image.recycle();}
             });
             String[] ids={outgoing,incoming,m4a,ogg};
             for(int i=0;i<ids.length;i++) {
                 final int index=i;final String expected=ids[i];
-                int chunksBefore=BackendProvider.audioChunks;
-                ui(()->{Button play=button(messageBox.get().getChildAt(index),"Ouvir áudio");check(play!=null && play.performClick(),"play click failed");});
-                waitPlaying(expected,i+1);
-                check(BackendProvider.audioChunks>chunksBefore,"audio data not read for expected message");
-                ui(()->{Button stop=button(messageBox.get().getChildAt(index),"Parar áudio");check(stop!=null && stop.performClick(),"stop control unavailable");});
-                ui(()->{check(field("voicePlayer")==null,"player still active after stop");check(button(messageBox.get().getChildAt(index),"Ouvir áudio")!=null,"play control not restored");});
+                ui(()->{Button play=button(messageBox.get().getChildAt(index),"Reproduzir áudio");check(play!=null && play.performClick(),"play click failed");});
+                waitPlaying(expected);
+                if(index==0) {
+                    SystemClock.sleep(800);
+                    AtomicReference<MediaPlayer> original=new AtomicReference<>();AtomicReference<Integer> before=new AtomicReference<>();
+                    ui(()->{MediaPlayer player=(MediaPlayer)field("voicePlayer");original.set(player);before.set(player.getCurrentPosition());Button pause=button(messageBox.get().getChildAt(index),"Pausar áudio");check(pause!=null && pause.performClick(),"pause control unavailable");check(!player.isPlaying(),"player did not pause");});
+                    SystemClock.sleep(400);
+                    ui(()->{MediaPlayer player=(MediaPlayer)field("voicePlayer");check(player==original.get(),"pause discarded player");check(Math.abs(player.getCurrentPosition()-before.get())<200,"paused audio position moved");Button play=button(messageBox.get().getChildAt(index),"Reproduzir áudio");check(play!=null && play.performClick(),"resume control unavailable");});
+                    waitPlaying(expected);SystemClock.sleep(350);
+                    ui(()->{MediaPlayer player=(MediaPlayer)field("voicePlayer");check(player==original.get() && player.getCurrentPosition()>=before.get(),"resume lost playback position");});
+                    // Polling can rebuild rows after a delivery/read update.
+                    // The replacement control must remain attached to the
+                    // running player and retain the pause action.
+                    messages.getJSONObject(0).put("read",true);
+                    ui(()->{
+                        invoke("updateConversation",JSONObject.class,view);
+                        check(field("voicePlayer")==original.get() && original.get().isPlaying(),"re-render interrupted audio");
+                        Button next=button(messageBox.get().getChildAt(0),"Pausar áudio");
+                        check(next!=null && next.performClick(),"replacement control did not pause");
+                        check(!original.get().isPlaying(),"replacement control left audio playing");
+                        Button resume=button(messageBox.get().getChildAt(0),"Reproduzir áudio");
+                        check(resume!=null && resume.performClick(),"replacement control did not resume");
+                    });
+                    waitPlaying(expected);
+                }
             }
+            // The last, short sample ends after a seek; completion must release
+            // the player and restore the play control.
+            ui(()->{MediaPlayer player=(MediaPlayer)field("voicePlayer");player.seekTo(Math.max(0,player.getDuration()-200));});
+            long endDeadline=SystemClock.uptimeMillis()+10000;
+            while(SystemClock.uptimeMillis()<endDeadline){AtomicBoolean stopped=new AtomicBoolean();ui(()->stopped.set(field("voicePlayer")==null));if(stopped.get())break;SystemClock.sleep(100);}
+            ui(()->{check(field("voicePlayer")==null,"player not released at completion");check(button(messageBox.get().getChildAt(3),"Reproduzir áudio")!=null,"play control not restored after completion");});
             byte[] pending=new byte[]{42,43,44};
             BackendProvider.voiceStarted=new CountDownLatch(1);BackendProvider.voiceContinue=new CountDownLatch(1);BackendProvider.voiceCompleted=new CountDownLatch(1);
             Class<?> resultType=Class.forName("one.gentoober.privmsg.MainActivity$Result");
@@ -102,10 +203,10 @@ public final class VoiceUiProbe extends Instrumentation {
             long wipedDeadline=SystemClock.uptimeMillis()+10000;
             while(pending[0]!=0 && SystemClock.uptimeMillis()<wipedDeadline)SystemClock.sleep(20);
             check(pending[0]==0 && pending[1]==0 && pending[2]==0,"audio was not wiped after backend completed");
-            result.putString("result","PASS: sent/received WAV, M4A and Ogg play/stop; send buffer wiped after activity destruction and backend completion");
+            result.putString("result","PASS: compact sent/received audio, long-press actions, WAV/M4A/Ogg, pause/resume/alternation/completion and voice buffer wipe");
             finish(0,result);
         } catch(Throwable failure) {
-            result.putString("error",failure.getClass().getSimpleName()+": voice UI probe failed");
+            result.putString("error",failure.toString()+" cause="+failure.getCause());
             try { if(activity!=null)ui(()->activity.finish()); } catch(Exception ignored) { }
             finish(1,result);
         }

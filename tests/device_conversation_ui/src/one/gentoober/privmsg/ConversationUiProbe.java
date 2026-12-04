@@ -56,6 +56,14 @@ public final class ConversationUiProbe extends Instrumentation {
         }
         return null;
     }
+    private static boolean described(View view,String description) {
+        if(description.contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription())) return true;
+        if(view instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++) if(described(group.getChildAt(i),description)) return true;
+        }
+        return false;
+    }
     private static JSONObject fixture() throws Exception {
         JSONArray list=new JSONArray();
         list.put(new JSONObject().put("id",id('a')).put("direction","in").put("text","Original"));
@@ -131,7 +139,7 @@ public final class ConversationUiProbe extends Instrumentation {
             ui(() -> {
                 invoke("updateConversation",JSONObject.class,changed);
                 LinearLayout box=(LinearLayout)field("messages");
-                check(box.getChildAt(0)!=row.get() && contains(box,"Entregue"),"delivery update not rendered");
+                check(box.getChildAt(0)!=row.get() && described(box,"Entregue"),"delivery update not rendered accessibly");
                 check(!contains(activity.getWindow().getDecorView(),"Aguardando conexão"),"obsolete connection subtitle visible after delivery");
                 check(((Button)field("sendButton")).isEnabled() && ((Button)field("attachButton")).isEnabled(),"verified contact controls were not restored");
                 row.set(box.getChildAt(0));

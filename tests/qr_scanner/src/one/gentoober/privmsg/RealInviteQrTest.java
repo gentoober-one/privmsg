@@ -17,6 +17,24 @@ public final class RealInviteQrTest {
     static void check(boolean value,String reason) {if(!value)throw new AssertionError(reason);}
     static void exercise(String invite,int version) throws Exception {
         check(InviteInput.looksComplete(invite),"incomplete backend invitation v"+version);
+        // Pasted from e-mail/messengers: wrapped lines, zero-width characters,
+        // a BOM, surrounding text and a trailing period must still be recovered.
+        StringBuilder wrapped=new StringBuilder("Convite: ﻿");
+        for(int i=0;i<invite.length();i+=76) wrapped.append(invite,i,Math.min(invite.length(),i+76)).append(i%152==0?"\r\n":"​ \n");
+        wrapped.append(".");
+        String recovered=InviteInput.normalize(wrapped.toString());
+        check(invite.equals(recovered),"convite colado com quebras não foi recuperado v"+version);
+        check(InviteInput.looksComplete(recovered),"convite normalizado incompleto v"+version);
+        check(invite.equals(InviteInput.normalize(invite)),"normalização alterou convite íntegro v"+version);
+        String unpadded=invite.replaceAll("=+$","");
+        String wrappedWithText="Convite encaminhado:\n"+unpadded.substring(0,unpadded.length()/2)+"\n"
+                +unpadded.substring(unpadded.length()/2)+"\nsegue texto depois";
+        check(unpadded.equals(InviteInput.normalize(wrappedWithText)),"texto após convite sem padding foi incorporado v"+version);
+        check(unpadded.equals(InviteInput.normalizeInsertion(wrappedWithText,wrappedWithText.length())),"convite colado não foi limpo v"+version);
+        check(wrappedWithText.equals(InviteInput.normalizeInsertion(wrappedWithText,1)),"digitação individual foi alterada v"+version);
+        String partial=wrappedWithText.substring(0,wrappedWithText.length()/2);
+        check(partial.equals(InviteInput.normalizeInsertion(partial,partial.length())),"convite parcial colado foi alterado v"+version);
+        check(!InviteInput.looksComplete(InviteInput.normalize(invite.substring(0,invite.length()/2))),"convite truncado aceito v"+version);
         EnumMap<EncodeHintType,Object> hints=new EnumMap<>(EncodeHintType.class);
         hints.put(EncodeHintType.ERROR_CORRECTION,ErrorCorrectionLevel.L);
         hints.put(EncodeHintType.MARGIN,4);

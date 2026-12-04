@@ -28,6 +28,8 @@ public final class NostrDeviceProbe extends Instrumentation {
     private static final String RELAY = "wss://relay.nostr.net";
     private static final String FIRST = "Mensagem sintetica A para B";
     private static final String SECOND = "Mensagem sintetica B para A";
+    private static final String FIRST_EDIT = "Edicao sintetica A para B";
+    private static final String SECOND_EDIT = "Edicao sintetica B para A";
     private static final String LOST = "Mensagem sintetica com recibo perdido";
     private String phase, stage = "preparação";
     private void progress(String value) { stage=value; Bundle b=new Bundle(); b.putString("phase",value); sendStatus(1,b); }
@@ -81,6 +83,46 @@ public final class NostrDeviceProbe extends Instrumentation {
         for(int i=0;i<messages.length();i++) { JSONObject m=messages.getJSONObject(i); if("out".equals(m.optString("direction")) && text.equals(m.optString("text"))) return "queued".equals(m.optString("delivery")); }
         return false;
     }
+    private static JSONObject findMessage(JSONObject c,String direction,String text) throws Exception {
+        JSONArray messages=c.getJSONArray("messages");
+        for(int i=0;i<messages.length();i++) {
+            JSONObject item=messages.getJSONObject(i);
+            if(direction.equals(item.optString("direction")) && text.equals(item.optString("text"))) return item;
+        }
+        return null;
+    }
+    private void exchangeEdit(AndroidBackend sender,AndroidBackend receiver,String relation,String before,String after) throws Exception {
+        JSONObject original=findMessage(chat(sender,relation),"out",before);
+        check(original!=null,"original sintética ausente");
+        String target=original.getString("id");
+        sender.call("edit_message",rel(relation).put("id",target).put("text",after));
+        await("edição e ACK Nostr",()->{
+            JSONObject sent=findMessage(chat(sender,relation),"out",after), received=findMessage(chat(receiver,relation),"in",after);
+            return sent!=null && received!=null && target.equals(sent.optString("id")) && target.equals(received.optString("id"))
+                && sent.optBoolean("edited") && received.optBoolean("edited") && "delivered".equals(sent.optString("edit_delivery"));
+        },600000);
+        check(count(chat(receiver,relation),"in",after)==1 && count(chat(receiver,relation),"in",before)==0,"edição gerou duplicata");
+    }
+    private static void markRead(AndroidBackend receiver,String relation,String message,long revision) throws Exception {
+        JSONArray items=new JSONArray().put(new JSONObject().put("id",message).put("revision",revision));
+        receiver.call("mark_read",rel(relation).put("items",items));
+    }
+    private void exchangeReadReceipts(AndroidBackend a,AndroidBackend b,String id) throws Exception {
+        JSONObject aOut=findMessage(chat(a,id),"out",FIRST),bOut=findMessage(chat(b,id),"out",SECOND);
+        check(aOut!=null && bOut!=null && !aOut.optBoolean("read") && !bOut.optBoolean("read"),"leitura atribuída antes da visualização");
+        String aId=aOut.getString("id"), bId=bOut.getString("id");
+        markRead(b,id,aId,0);
+        await("leitura B confirmada em A",()->findMessage(chat(a,id),"out",FIRST).optBoolean("read"),600000);
+        check(!findMessage(chat(b,id),"out",SECOND).optBoolean("read"),"leitura contaminou outra direção");
+        markRead(a,id,bId,0);
+        await("leitura A confirmada em B",()->findMessage(chat(b,id),"out",SECOND).optBoolean("read"),600000);
+        exchangeEdit(a,b,id,FIRST,FIRST_EDIT);
+        check(!findMessage(chat(a,id),"out",FIRST_EDIT).optBoolean("read"),"edição herdou leitura antiga");
+        markRead(b,id,aId,1);
+        await("leitura da revisão editada",()->findMessage(chat(a,id),"out",FIRST_EDIT).optBoolean("read"),600000);
+        markRead(b,id,aId,1);
+        check(count(chat(a,id),"out",FIRST_EDIT)==1,"duplicata após recibo repetido");
+    }
     private static JSONObject voiceMessage(JSONObject conversation,String direction) throws Exception {
         JSONArray messages=conversation.getJSONArray("messages");
         for(int i=0;i<messages.length();i++) {
@@ -90,17 +132,21 @@ public final class NostrDeviceProbe extends Instrumentation {
         }
         return null;
     }
-    private void exchangeVoice(AndroidBackend sender,AndroidBackend receiver,String id,boolean distorted) throws Exception {
-        byte[] samples=new byte[48000];
-        for(int i=0;i<samples.length;i++)samples[i]=(byte)(i*31+17);
+    private void exchangeVoice(AndroidBackend sender,AndroidBackend receiver,String id,boolean distorted,int sampleBytes) throws Exception {
+        byte[] samples=new byte[sampleBytes];
+        // Deterministic pseudo-random PCM avoids an unrealistically compressible
+        // repeating pattern while keeping this wholly synthetic and reproducible.
+        new java.util.Random(20261204L).nextBytes(samples);
         byte[] audio=VoiceRecording.wav(samples,distorted); Arrays.fill(samples,(byte)0);
         try {
+            long started=SystemClock.elapsedRealtime();
             sender.call("send_voice",rel(id).put("audio",audio));
-            String mode=distorted ? "grave" : "normal";
+            String mode=(distorted ? "grave" : "normal")+(sampleBytes>262144 ? " multipartes" : " curta");
             await("voz "+mode+" e ACK",()->{
                 JSONObject sent=voiceMessage(chat(sender,id),"out"), received=voiceMessage(chat(receiver,id),"in");
                 return sent!=null && received!=null && "delivered".equals(sent.optString("delivery"));
             },600000);
+            progress("PASS: tempo voz "+mode+" ate ACK "+(SystemClock.elapsedRealtime()-started)+" ms; tamanho "+audio.length+" bytes");
             JSONObject received=voiceMessage(chat(receiver,id),"in");
             check(received!=null && "audio/wav".equals(received.optString("mime")) && received.optLong("size")==audio.length,"metadados de áudio divergentes");
             JSONObject preview=receiver.call("preview_voice",rel(id).put("message",received.getString("id")));
@@ -182,7 +228,7 @@ public final class NostrDeviceProbe extends Instrumentation {
         if(!id.matches("[a-f0-9]{64}"))throw new IOException("contexto inválido");
         return id;
     }
-    private void initial(Context context) throws Exception {
+    private void initial(Context context,String mode) throws Exception {
         AndroidBackend a=new AndroidBackend(new ProfileContext(context,"a"));
         AndroidBackend b=new AndroidBackend(new ProfileContext(context,"b"));
         check(!a.call("status",new JSONObject()).optBoolean("profile") && !b.call("status",new JSONObject()).optBoolean("profile"),"estado não está vazio");
@@ -201,8 +247,26 @@ public final class NostrDeviceProbe extends Instrumentation {
         await("texto e ACK A para B",()->count(chat(b,id),"in",FIRST)==1 && delivered(chat(a,id),FIRST),600000);
         b.call("send_message",message(id,SECOND));
         await("texto e ACK B para A",()->count(chat(a,id),"in",SECOND)==1 && delivered(chat(b,id),SECOND),600000);
-        exchangeVoice(a,b,id,false);
-        exchangeVoice(b,a,id,true);
+        if("read".equals(mode)) {
+            exchangeReadReceipts(a,b,id);
+            a.call("end",rel(id));b.call("end",rel(id));
+            progress("PASS: relações sintéticas encerradas");
+            return;
+        }
+        exchangeEdit(a,b,id,FIRST,FIRST_EDIT);
+        exchangeEdit(b,a,id,SECOND,SECOND_EDIT);
+        if("edit".equals(mode)) {
+            a.call("end",rel(id)); b.call("end",rel(id));
+            progress("PASS: relações sintéticas encerradas");
+            return;
+        }
+        exchangeVoice(a,b,id,false,48000);
+        exchangeVoice(b,a,id,true,"voice".equals(mode) ? 384000 : 48000);
+        if("voice".equals(mode)) {
+            a.call("end",rel(id)); b.call("end",rel(id));
+            progress("PASS: relações sintéticas encerradas");
+            return;
+        }
         await("transporte pronto para falha injetada",()->rawContact(a,id).optBoolean("peer_notified") && rawContact(b,id).optBoolean("peer_notified") && idle(a,id),120000);
         AtomicBoolean dropped=new AtomicBoolean(); injectLostAck(a,id,dropped);
         a.call("send_message",message(id,LOST));
@@ -225,7 +289,7 @@ public final class NostrDeviceProbe extends Instrumentation {
         try {
             Context context=getTargetContext();
             check(PACKAGE.equals(context.getPackageName()) && PACKAGE.equals(getContext().getPackageName()),"pacote inesperado");
-            if("initial".equals(phase)) initial(context);
+            if("initial".equals(phase) || "edit".equals(phase) || "voice".equals(phase) || "read".equals(phase)) initial(context,phase);
             else if("resume".equals(phase)) resume(context);
             else throw new Exception("fase desconhecida");
             out.putString("result","PASS: "+phase); finish(Activity.RESULT_OK,out);

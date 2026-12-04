@@ -83,3 +83,7 @@ python3 tests/instrumentation/galaxy_auth_v2.py --adb "$PWD/tools/adb-windows" -
 ```
 
 Em 3 de dezembro de 2026, o ensaio completo passou no Galaxy S20 FE com Arti 2.9 e GnuPG nativos, em comunicação com C Tor real no Linux. A sonda e suas relações sintéticas foram removidas. Esse resultado não comprova resistência a um convite vazado nem revogação imediata da credencial Tor; não mede correlação de tráfego ou proteção contra dispositivo comprometido. A sonda de interface separada `tests/device_invite_ui` verificou a opção experimental e o reconhecimento dos prefixos v1/v2.
+
+## Edições entre Android e Linux
+
+Com a sonda atual compilada, `python3 tests/instrumentation/galaxy_edit.py --adb "$PWD/tools/adb-windows" --serial SERIAL_DO_APARELHO --execute` usa uma relação Tor v1 e identidades sintéticas em um pacote Android isolado e um peer Linux descartável. Verifica mensagem original, edição assinada, manutenção do ID, marcador e recibo autenticado nos dois sentidos, além de persistência no Android após reiniciar somente a sonda. O roteiro encerra a relação sintética e remove somente o pacote de teste que instalou; não acessa o aplicativo principal. Essa prova não equivale a uma conversa entre dois aplicativos Android reais nem verifica versões antigas.

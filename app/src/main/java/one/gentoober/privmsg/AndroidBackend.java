@@ -12,6 +12,10 @@ import java.util.Set;
 
 /** Protocol coordinator. Operations are serialized because network callbacks also mutate state. */
 public final class AndroidBackend implements PrivmsgBackend {
+    // Tolerated clock difference between the two phones when checking that an
+    // invitation does not claim a validity longer than INVITE_AGE. Five minutes
+    // rejected valid invitations as "invalid" between phones with a skewed clock.
+    private static final long INVITE_CLOCK_SKEW = 3600L;
     private static final long INVITE_AGE = 86400L, QUEUE_AGE = 7L * 86400, DEDUP_AGE = 9L * 86400;
     private final Context context;
     private final SecureStore store;
@@ -444,6 +448,8 @@ public final class AndroidBackend implements PrivmsgBackend {
             case "get_conversation": return conversation(args.getString("relation"));
             case "confirm_fingerprints": return confirm(args.getString("relation"));
             case "send_message": return sendMessage(args.getString("relation"), args.getString("text"), replyReference(args));
+            case "edit_message": return editMessage(args.getString("relation"), args.getString("id"), args.getString("text"));
+            case "mark_read": return markRead(args.getString("relation"), args.getJSONArray("items"));
             case "send_attachment": return sendAttachment(args.getString("relation"), args.getString("name"), args.getString("mime"), args.getString("uri"), null);
             case "send_voice": return sendVoice(args.getString("relation"), args.opt("audio"));
             case "preview_voice": return previewVoice(args.getString("relation"), args.getString("message"));
@@ -521,7 +527,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             // Another callback may have failed to save and reloaded state while
             // the backend monitor was released for startup.
             c=contacts().getJSONObject(id);
-            if (!fpr.equals(c.optString("local_fpr")) || !token.equals(c.optString("token")) || c.optLong("invite_expires")!=expires || c.optBoolean("invite_used",true) || c.optBoolean("blocked") || protocolVersion(c)!=version ||
+            if (!fpr.equals(c.optString("local_fpr")) || !secretEquals(token,c.optString("token")) || c.optLong("invite_expires")!=expires || c.optBoolean("invite_used",true) || c.optBoolean("blocked") || protocolVersion(c)!=version ||
                 (version==2 && (!validAuthKey(c.optString("local_auth_public")) || !validAuthKey(c.optString("grant_auth_private"))))) throw new Exception("convite indisponível");
             JSONObject body=new JSONObject().put("v",version).put("conversation",id)
                 .put("fingerprint",fpr).put("token",c.getString("token")).put("expires",c.getLong("invite_expires")).put("nickname",c.opt("local_nickname"));
@@ -545,7 +551,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         } finally { initializing.remove(id); }
     }
     private JSONObject acceptInvite(JSONObject args,int version) throws Exception {
-        String invite=args.getString("invite"), nickname=requestedNickname(args);
+        String invite=InviteInput.normalize(args.getString("invite")), nickname=requestedNickname(args);
         if (!state.optBoolean("profile") || invite == null || !invite.startsWith("privmsg"+version+":") || invite.length()>180000) throw new PrivmsgBackend.InviteException("invalid");
         if (contacts().length() >= MAX_CONTACTS) throw new PrivmsgBackend.InviteException("contact_limit");
         JSONObject outer; byte[] pub; byte[] signed;
@@ -568,11 +574,14 @@ public final class AndroidBackend implements PrivmsgBackend {
             throw new PrivmsgBackend.InviteException("invalid");
         }
         finally { GpgEngine.deleteRelation(context,scratch); }
-        String id=object(peeked).getString("conversation");
+        // A correctly signed body with malformed JSON is still an invalid
+        // invitation, not a connection failure.
+        JSONObject body; String id;
+        try { body=object(peeked); id=body.getString("conversation"); }
+        catch (Exception malformed) { throw new PrivmsgBackend.InviteException("invalid"); }
         if (!id.matches("[a-f0-9]{64}")) throw new PrivmsgBackend.InviteException("invalid");
-        JSONObject body=object(peeked);
         if (!(body.opt("v") instanceof Integer) || body.optInt("v")!=version || !verifiedPeer.equals(body.optString("fingerprint")) || !(body.opt("expires") instanceof Number) || body.optLong("expires")<=0 ||
-            body.optLong("expires")>now()+INVITE_AGE+300 || !body.optString("token").matches("[a-f0-9]{64}") ||
+            body.optLong("expires")>now()+INVITE_AGE+INVITE_CLOCK_SKEW || !body.optString("token").matches("[a-f0-9]{64}") ||
             !validInviteTransport(body,version)) throw new PrivmsgBackend.InviteException("invalid");
         if (contacts().has(id)) throw new PrivmsgBackend.InviteException("already_added");
         if (state.optJSONObject("ended") != null && state.optJSONObject("ended").optLong(id) > now()) throw new PrivmsgBackend.InviteException("ended");
@@ -583,7 +592,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         byte[] verified=g.verifySigned(signed,peer);
         if (!java.util.Arrays.equals(peeked, verified)) throw new Exception("convite inválido");
         if (!(body.opt("v") instanceof Integer) || body.optInt("v")!=version || !id.equals(body.optString("conversation")) || !peer.equals(body.optString("fingerprint")) ||
-            body.optLong("expires")<=now() || body.optLong("expires")>now()+INVITE_AGE+300 ||
+            body.optLong("expires")<=now() || body.optLong("expires")>now()+INVITE_AGE+INVITE_CLOCK_SKEW ||
             !body.optString("token").matches("[a-f0-9]{64}") || !validInviteTransport(body,version)) throw new Exception("convite inválido");
         String peerNickname=signedNickname(body), label=peerNickname;
         if (label==null) label=args.has("alias") ? alias(args) : "Contato privado";
@@ -678,6 +687,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         if(count>=MAX_PENDING) throw new Exception("limite da fila pendente");
     }
     private static boolean removable(JSONObject m) {
+        if("queued".equals(m.optString("edit_delivery"))) return false;
         if(pending(m)) return false;
         if("in".equals(m.optString("direction"))) return true;
         return "out".equals(m.optString("direction")) &&
@@ -731,6 +741,99 @@ public final class AndroidBackend implements PrivmsgBackend {
         list.put(stored);
         save(); cleanupRotatedAttachments(rotated); schedulePump(id); return okay();
     }
+    private static JSONObject messageById(JSONArray messages,String id) {
+        if(messages!=null) for(int i=0;i<messages.length();i++) {
+            JSONObject item=messages.optJSONObject(i);
+            if(item!=null && id.equals(item.optString("id"))) return item;
+        }
+        return null;
+    }
+    // Expiry must not depend on a working Tor/relay connection. Caller holds
+    // the backend monitor; save() restores durable state on a failed commit.
+    private void pruneExpiredEdits(JSONObject c) throws Exception {
+        JSONArray edits=c.optJSONArray("pending_edits"); if(edits==null) return;
+        JSONArray messages=c.getJSONArray("messages"); boolean changed=false; long time=now();
+        for(int i=edits.length()-1;i>=0;i--) {
+            JSONObject edit=edits.getJSONObject(i), target=messageById(messages,edit.getString("target"));
+            if(target!=null && target.has("cipher") && target.has("expires") && target.optLong("expires")<=time) {
+                target.remove("cipher"); target.put("delivery","expired"); changed=true;
+            }
+            if(edit.optLong("expires")<=time || target==null || "expired".equals(target.optString("delivery"))) {
+                edits.remove(i); changed=true;
+                if(target!=null && target.optLong("edit_revision",0)==edit.getLong("revision")) target.put("edit_delivery","expired");
+            }
+        }
+        if(changed) { if(edits.length()==0) c.remove("pending_edits"); save(); }
+    }
+    // Each edit has a separate signed envelope and authenticated receipt.
+    // Keeping it out of the visible history also allows an older peer to keep
+    // receiving ordinary text even if it doesn't understand edits.
+    private JSONObject editMessage(String id,String target,String text) throws Exception {
+        contact(id); OpenPgp g=pgp(id); JSONObject c=contact(id);
+        if(!verifiedForTraffic(c) || c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optBoolean("invite_expired")) throw new Exception("contato não verificado");
+        if(target==null || !target.matches("[a-f0-9]{64}") || text==null || text.isEmpty() || text.getBytes(StandardCharsets.UTF_8).length>12000) throw new Exception("mensagem inválida");
+        JSONObject item=messageById(c.getJSONArray("messages"),target);
+        if(item==null || !"out".equals(item.optString("direction")) || "attachment".equals(item.optString("type")) || !item.has("text") || "expired".equals(item.optString("delivery"))) throw new Exception("mensagem indisponível");
+        if(text.equals(item.optString("text"))) return okay();
+        pruneExpiredEdits(c);
+        if("expired".equals(item.optString("delivery"))) throw new Exception("mensagem indisponível");
+        JSONArray edits=c.optJSONArray("pending_edits");
+        if(edits!=null && edits.length()>=MAX_PENDING) throw new Exception("limite da fila pendente");
+        long rev=item.optLong("edit_revision",0)+1;
+        if(rev<=0 || rev>1000000) throw new Exception("limite de edições");
+        long created=now();
+        JSONObject change=envelope(id,c,"text_edit").put("target",target).put("revision",rev).put("text",text).put("created",created).put("expires",created+QUEUE_AGE);
+        byte[] cipher=g.seal(change,c.getString("local_fpr"),c.getString("peer_fpr"));
+        if(edits==null) { edits=new JSONArray(); c.put("pending_edits",edits); }
+        edits.put(new JSONObject().put("id",change.getString("id")).put("target",target).put("revision",rev).put("cipher",b64(cipher)).put("expires",change.getLong("expires")));
+        item.put("text",text).put("edited",true).put("edit_revision",rev).put("edit_delivery","queued");
+        item.remove("read");
+        save(); schedulePump(id); return okay();
+    }
+    // Only the active UI may report the revisions it has actually displayed.
+    // Group visible items into an authenticated event; the queue stores only
+    // ciphertext in addition to the already-encrypted local state metadata.
+    private JSONObject markRead(String id,JSONArray visible) throws Exception {
+        if(visible==null || visible.length()>100) throw new Exception("lista inválida");
+        contact(id); OpenPgp g=pgp(id); JSONObject c=contact(id);
+        if(!verifiedForTraffic(c) || c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optBoolean("invite_expired")) throw new Exception("contato não verificado");
+        pruneExpiredReads(c);
+        JSONArray queue=c.optJSONArray("pending_reads");
+        if(queue!=null && queue.length()>=MAX_PENDING) throw new Exception("fila de leitura cheia");
+        JSONArray targets=new JSONArray(); java.util.ArrayList<JSONObject> marked=new java.util.ArrayList<>();
+        java.util.HashSet<String> unique=new java.util.HashSet<>();
+        JSONArray messages=c.getJSONArray("messages");
+        for(int i=0;i<visible.length();i++) {
+            JSONObject shown=visible.optJSONObject(i); if(shown==null) continue;
+            String target=shown.optString("id",""); Object raw=shown.opt("revision"); long rev=shown.optLong("revision",-1);
+            if(!target.matches("[a-f0-9]{64}") || !(raw instanceof Integer || raw instanceof Long) || rev<0 || rev>1000000 || !unique.add(target)) continue;
+            JSONObject item=messageById(messages,target);
+            if(item==null || !"in".equals(item.optString("direction")) || item.optLong("edit_revision",0)!=rev || item.optLong("read_marked_revision",-1)>=rev) continue;
+            targets.put(new JSONObject().put("id",target).put("revision",rev)); marked.add(item);
+        }
+        if(targets.length()==0) return okay();
+        long created=now(); JSONObject receipt=envelope(id,c,"read_receipt").put("items",targets).put("created",created).put("expires",created+QUEUE_AGE);
+        byte[] cipher=g.seal(receipt,c.getString("local_fpr"),c.getString("peer_fpr"));
+        if(queue==null) { queue=new JSONArray(); c.put("pending_reads",queue); }
+        queue.put(new JSONObject().put("id",receipt.getString("id")).put("cipher",b64(cipher)).put("expires",receipt.getLong("expires")).put("items",targets));
+        for(int i=0;i<marked.size();i++) marked.get(i).put("read_marked_revision",targets.getJSONObject(i).getLong("revision"));
+        save(); schedulePump(id); return okay();
+    }
+    private void pruneExpiredReads(JSONObject c) throws Exception {
+        JSONArray queue=c.optJSONArray("pending_reads"); if(queue==null) return;
+        JSONArray messages=c.getJSONArray("messages"); boolean changed=false; long time=now();
+        for(int i=queue.length()-1;i>=0;i--) {
+            JSONObject receipt=queue.getJSONObject(i); if(receipt.optLong("expires")>time) continue;
+            JSONArray items=receipt.optJSONArray("items");
+            if(items!=null) for(int j=0;j<items.length();j++) {
+                JSONObject ref=items.optJSONObject(j); if(ref==null) continue;
+                JSONObject item=messageById(messages,ref.optString("id",""));
+                if(item!=null && item.optLong("read_marked_revision",-1)==ref.optLong("revision",-2)) item.remove("read_marked_revision");
+            }
+            queue.remove(i); changed=true;
+        }
+        if(changed) { if(queue.length()==0) c.remove("pending_reads"); save(); }
+    }
     private JSONObject block(String id) throws Exception {
         JSONObject c=contact(id); c.put("blocked",true); save(); cancelPump(id);
         PeerTransport connection=connections.get(id);
@@ -739,6 +842,7 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     private JSONObject end(String id) throws Exception {
         contact(id).put("blocked",true); save(); cancelPump(id);
+        audioGrants.keySet().removeIf(key -> key.startsWith(id+":"));
         closeAllConnections();
         try {
             // closeAllConnections waits outside the monitor. A callback could
@@ -752,7 +856,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             GpgEngine.deleteRelation(context,id);
             ArtiBackend.deleteRelation(context,id);
             JSONObject ended=state.optJSONObject("ended"); if(ended==null){ ended=new JSONObject(); state.put("ended",ended); }
-            ended.put(id,now()+INVITE_AGE+300); contacts().remove(id); save(); sweepAttachments(); return okay();
+            ended.put(id,now()+INVITE_AGE+INVITE_CLOCK_SKEW); contacts().remove(id); save(); sweepAttachments(); return okay();
         } finally { restartOtherConnections(id); }
     }
     // A timer only submits work; slow Tor/GPG calls never block the timer.
@@ -831,6 +935,10 @@ public final class AndroidBackend implements PrivmsgBackend {
         if(c.optBoolean("invite_expired") || c.optBoolean("join_rejected")) return false;
         if (acceptancePending(c) || c.optBoolean("local_verified") && !c.optBoolean("peer_notified")) return true;
         if (verifiedForTraffic(c) && (c.has("pending_nickname_update") || isLegacyAnonymous(c.optString("local_nickname")))) return true;
+        JSONArray edits=c.optJSONArray("pending_edits");
+        if(verifiedForTraffic(c) && edits!=null && edits.length()>0) return true;
+        JSONArray reads=c.optJSONArray("pending_reads");
+        if(verifiedForTraffic(c) && reads!=null && reads.length()>0) return true;
         JSONArray messages=c.optJSONArray("messages");
         if (messages!=null) for(int i=0;i<messages.length();i++) {
             JSONObject m=messages.optJSONObject(i);
@@ -873,6 +981,66 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     private static void cancelResponse(PeerTransport transport) {
         try { transport.cancel(); } catch(Exception ignored) { }
+    }
+    private void sendPendingReads(String id,JSONObject snapshot,OpenPgp g,PeerTransport network) throws Exception {
+        while(true) {
+            JSONObject receipt;
+            synchronized(this) {
+                JSONObject current=contact(id); JSONArray queue=current.optJSONArray("pending_reads");
+                if(current.optBoolean("blocked") || current.optBoolean("key_changed") || !verifiedForTraffic(current) ||
+                   !snapshot.getString("local_fpr").equals(current.optString("local_fpr")) || !snapshot.getString("peer_fpr").equals(current.optString("peer_fpr")) ||
+                   !peerAddress(snapshot).equals(peerAddress(current)) || queue==null || queue.length()==0) return;
+                receipt=new JSONObject(queue.getJSONObject(0).toString());
+            }
+            JSONObject packet=new JSONObject().put("kind","message").put("payload",receipt.getString("cipher"));
+            authenticatedResponse(network,snapshot,id,bytes(packet),g,Collections.singleton("ack"),receipt.getString("id"));
+            boolean saved=false;
+            try { synchronized(this) {
+                JSONObject current=contact(id); JSONArray queue=current.optJSONArray("pending_reads");
+                if(current.optBoolean("blocked") || current.optBoolean("key_changed") || !verifiedForTraffic(current) ||
+                   !snapshot.getString("local_fpr").equals(current.optString("local_fpr")) || !snapshot.getString("peer_fpr").equals(current.optString("peer_fpr")) ||
+                   !peerAddress(snapshot).equals(peerAddress(current)) || queue==null || queue.length()==0 ||
+                   !receipt.getString("id").equals(queue.getJSONObject(0).optString("id")) || !receipt.getString("cipher").equals(queue.getJSONObject(0).optString("cipher"))) return;
+                queue.remove(0); if(queue.length()==0) current.remove("pending_reads"); save(); saved=true;
+            } if(saved) requestDeletion(network); } finally { cancelResponse(network); }
+        }
+    }
+    private void sendPendingEdits(String id,JSONObject snapshot,OpenPgp g,PeerTransport network) throws Exception {
+        while(true) {
+            JSONObject edit;
+            synchronized(this) {
+                JSONObject current=contact(id); JSONArray pending=current.optJSONArray("pending_edits");
+                if(current.optBoolean("blocked") || current.optBoolean("key_changed") || !verifiedForTraffic(current) ||
+                   !snapshot.getString("local_fpr").equals(current.optString("local_fpr")) || !snapshot.getString("peer_fpr").equals(current.optString("peer_fpr")) ||
+                   !peerAddress(snapshot).equals(peerAddress(current)) || pending==null || pending.length()==0) return;
+                edit=new JSONObject(pending.getJSONObject(0).toString());
+                JSONObject target=messageById(current.getJSONArray("messages"),edit.getString("target"));
+                if(target==null || "expired".equals(target.optString("delivery")) || edit.optLong("expires")<=now()) {
+                    pending.remove(0);
+                    if(target!=null && target.optLong("edit_revision",0)==edit.getLong("revision")) target.put("edit_delivery","expired");
+                    if(pending.length()==0) current.remove("pending_edits");
+                    save(); continue;
+                }
+                // Even if the first ciphertext reached the recipient while its
+                // ACK was lost, resend it unchanged until its ACK is durable.
+                if(!"delivered".equals(target.optString("delivery"))) return;
+            }
+            JSONObject packet=new JSONObject().put("kind","message").put("payload",edit.getString("cipher"));
+            authenticatedResponse(network,snapshot,id,bytes(packet),g,Collections.singleton("ack"),edit.getString("id"));
+            boolean saved=false;
+            try { synchronized(this) {
+                JSONObject current=contact(id); JSONArray pending=current.optJSONArray("pending_edits");
+                if(current.optBoolean("blocked") || current.optBoolean("key_changed") || !verifiedForTraffic(current) ||
+                   !snapshot.getString("local_fpr").equals(current.optString("local_fpr")) || !snapshot.getString("peer_fpr").equals(current.optString("peer_fpr")) ||
+                   !peerAddress(snapshot).equals(peerAddress(current)) || pending==null || pending.length()==0 ||
+                   !edit.getString("id").equals(pending.getJSONObject(0).optString("id")) || !edit.getString("cipher").equals(pending.getJSONObject(0).optString("cipher"))) return;
+                pending.remove(0);
+                JSONObject target=messageById(current.getJSONArray("messages"),edit.getString("target"));
+                if(target!=null && target.optLong("edit_revision",0)==edit.getLong("revision")) target.put("edit_delivery","delivered");
+                if(pending.length()==0) current.remove("pending_edits");
+                save(); saved=true;
+            } if(saved) requestDeletion(network); } finally { cancelResponse(network); }
+        }
     }
     private JSONObject authenticatedResponse(PeerTransport network,JSONObject contact,String id,byte[] packet,OpenPgp g,Set<String> types,String reference) throws Exception {
         boolean valid=false;
@@ -923,6 +1091,8 @@ public final class AndroidBackend implements PrivmsgBackend {
             c=contact(id);
             if(c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optBoolean("invite_expired") || c.optBoolean("join_rejected")) return;
             if(expireAcceptance(c)) return;
+            pruneExpiredEdits(c);
+            pruneExpiredReads(c);
             c=prepareNicknameMigration(id);
             network=activate(id);
             // activate waits outside this monitor while Tor starts. Another
@@ -963,7 +1133,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             synchronized(this) {
                 JSONObject current=contact(id);
                 if(current.optBoolean("blocked") || current.optBoolean("key_changed") || current.has("pending_join")
-                    || !token.equals(current.optString("accept_token")) || expires!=current.optLong("accept_expires") || expires<=now()
+                    || !secretEquals(token,current.optString("accept_token")) || expires!=current.optLong("accept_expires") || expires<=now()
                     || !c.getString("local_fpr").equals(current.optString("local_fpr")) || !c.getString("peer_fpr").equals(current.optString("peer_fpr")))
                     throw new Exception("contato indisponível");
                 current.put("pending_join",b64(bytes(packet))).put("join_id",join.getString("id")).put("join_expires",expires);
@@ -1042,6 +1212,14 @@ public final class AndroidBackend implements PrivmsgBackend {
             // then retried without fabricating delivery.
             flushDeliveries(id,c,delivered);
         }
+        // Older peers do not recognize read receipts. Keep those queued, but
+        // do not let their failure stop ordinary messages or pending edits.
+        try { sendPendingReads(id,c,g,network); }
+        catch(InterruptedException interrupted) { throw interrupted; }
+        catch(Exception retryLater) { /* keep ciphertext for a later retry */ }
+        // Text and attachments always go first. A peer on an older version may
+        // reject this optional event; retries must never prevent later text.
+        sendPendingEdits(id,c,g,network);
         JSONObject update=c.optJSONObject("pending_nickname_update");
         long retryAt=update==null ? 0 : update.optLong("retry_after",0), time=now();
         if(update!=null && (retryAt<=time || retryAt>time+60)) {
@@ -1155,7 +1333,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             if(!gate.allow(System.nanoTime())) throw new Exception("tentativas temporariamente limitadas");
             peer=c.getString("peer_fpr"); local=c.getString("local_fpr"); version=protocolVersion(c); g=pgp(id);
         }
-        Set<String> types=new HashSet<>(); types.add("confirm"); types.add("text"); types.add("attachment_part"); types.add("nickname_update");
+        Set<String> types=new HashSet<>(); types.add("confirm"); types.add("text"); types.add("text_edit"); types.add("read_receipt"); types.add("attachment_part"); types.add("nickname_update");
         // Verify expensive GnuPG work outside the state monitor.  No plaintext
         // is committed until the currently pinned identity is checked again.
         final JSONObject msg;
@@ -1187,6 +1365,46 @@ public final class AndroidBackend implements PrivmsgBackend {
                     save();
                 }
                 reply=envelope(id,c,"ack").put("reference",updateId);
+            } else if("read_receipt".equals(msg.getString("type"))) {
+                if(!verifiedForTraffic(c)) throw new Exception("contato não verificado");
+                long time=now(), created=msg.getLong("created"), expires=msg.getLong("expires");
+                JSONArray refs=msg.getJSONArray("items"); String receiptId=msg.getString("id");
+                if(created>time+86400 || expires!=created+QUEUE_AGE || expires<=time || refs.length()==0 || refs.length()>100) throw new Exception("recibo inválido");
+                java.util.HashSet<String> unique=new java.util.HashSet<>();
+                for(int i=0;i<refs.length();i++) {
+                    JSONObject ref=refs.getJSONObject(i); String target=ref.getString("id"); Object raw=ref.opt("revision"); long rev=ref.optLong("revision",-1);
+                    if(!target.matches("[a-f0-9]{64}") || target.equals(receiptId) || !(raw instanceof Integer || raw instanceof Long) || rev<0 || rev>1000000 || !unique.add(target)) throw new Exception("recibo inválido");
+                    JSONObject item=messageById(c.getJSONArray("messages"),target);
+                    if(item!=null && !"out".equals(item.optString("direction"))) throw new Exception("recibo inválido");
+                }
+                JSONObject seen=c.getJSONObject("seen"); pruneSeen(c,time);
+                if(!seen.has(receiptId)) {
+                    if(seen.length()>=20000) throw new Exception("limite de registros");
+                    for(int i=0;i<refs.length();i++) {
+                        JSONObject ref=refs.getJSONObject(i); JSONObject item=messageById(c.getJSONArray("messages"),ref.getString("id"));
+                        if(item!=null && ref.getLong("revision")==item.optLong("edit_revision",0)) item.put("read",true);
+                    }
+                    seen.put(receiptId,time+DEDUP_AGE); save();
+                }
+                reply=envelope(id,c,"ack").put("reference",receiptId);
+            } else if("text_edit".equals(msg.getString("type"))) {
+                if(!verifiedForTraffic(c)) throw new Exception("contato não verificado");
+                long time=now(), created=msg.getLong("created"), expires=msg.getLong("expires");
+                String target=msg.getString("target"), editId=msg.getString("id"), text=msg.getString("text");
+                Object revisionValue=msg.opt("revision"); long revision=msg.optLong("revision",0);
+                if(!(revisionValue instanceof Integer || revisionValue instanceof Long) || revision<1 || revision>1000000 ||
+                   !target.matches("[a-f0-9]{64}") || target.equals(editId) || text.isEmpty() || text.getBytes(StandardCharsets.UTF_8).length>12000 ||
+                   created>time+86400 || expires!=created+QUEUE_AGE || expires<=time) throw new Exception("edição inválida");
+                JSONObject item=messageById(c.getJSONArray("messages"),target);
+                // The verified sender may only edit a message received from them.
+                if(item==null || !"in".equals(item.optString("direction")) || "attachment".equals(item.optString("type")) || !item.has("text")) throw new Exception("edição inválida");
+                JSONObject seen=c.getJSONObject("seen"); pruneSeen(c,time);
+                if(!seen.has(editId)) {
+                    if(seen.length()>=20000) throw new Exception("limite de registros");
+                    if(revision>item.optLong("edit_revision",0)) item.put("text",text).put("edited",true).put("edit_revision",revision);
+                    seen.put(editId,time+DEDUP_AGE); save();
+                }
+                reply=envelope(id,c,"ack").put("reference",editId);
             } else if("attachment_part".equals(msg.getString("type"))) {
                 expirePartialAttachments();
                 if(!verifiedForTraffic(c)) throw new Exception("contato não verificado");
@@ -1321,7 +1539,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                 : g.openUnpinnedJoin(packet.payload,packet.publicKey,peer,local,id,context.getFilesDir(),version);
             String address=joinAddress(msg,version,author);
             String peerAuth=version==2 ? msg.optString("auth_private","") : "";
-            if(!used && !token.equals(msg.optString("token"))) throw new Exception("convite inválido");
+            if(!used && !secretEquals(token,msg.optString("token"))) throw new Exception("convite inválido");
             String peerNickname=signedNickname(msg);
             synchronized(this) {
                 JSONObject c=contact(id);
@@ -1331,7 +1549,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                     if(!c.optBoolean("invite_used",true) || !peer.equals(c.optString("peer_fpr"))
                        || !c.optString("accepted_join_id").equals(msg.optString("id")) || !peerAddress(c).equals(address)
                        || !matchesAcceptedNickname(c,peerNickname) || (version==2 && !peerAuth.equals(c.optString("peer_auth_private")))) throw new Exception("convite já utilizado");
-                } else if(c.optBoolean("invite_used",true) || !token.equals(c.optString("token"))) throw new Exception("convite já utilizado");
+                } else if(c.optBoolean("invite_used",true) || !secretEquals(token,c.optString("token"))) throw new Exception("convite já utilizado");
             }
             // This is done only after validating the sender, context and token.
             // It may take several GnuPG processes, so keep the global monitor free.
@@ -1346,7 +1564,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                        || !c.optString("accepted_join_id").equals(msg.optString("id")) || !peerAddress(c).equals(address)
                        || !matchesAcceptedNickname(c,peerNickname) || (version==2 && !peerAuth.equals(c.optString("peer_auth_private")))) throw new Exception("convite já utilizado");
                 } else {
-                    if(c.optBoolean("invite_used",true) || !token.equals(c.optString("token"))) throw new Exception("convite já utilizado");
+                    if(c.optBoolean("invite_used",true) || !secretEquals(token,c.optString("token"))) throw new Exception("convite já utilizado");
                     c.put("peer_fpr",peer).put(version==3 ? "peer_nostr" : "peer_onion",address).put("peer_nickname",peerNickname).put("join_nickname_checked",true)
                         .put("invite_used",true).put("accepted_join_id",msg.getString("id")).put("invite_token_hash",b64(inviteTokenHash(token))).remove("token");
                     if(version==2) { c.put("peer_auth_private",peerAuth); c.remove("grant_auth_private"); }
@@ -1482,12 +1700,23 @@ public final class AndroidBackend implements PrivmsgBackend {
         }
         throw new Exception("áudio indisponível");
     }
+    // A validated header authorizes subsequent chunk reads for this attachment.
+    // This is a snapshot: later damage to chunk 0 is detected on its next read
+    // or audio_info call, while each requested chunk is authenticated itself.
+    // Calls are serialized by the backend monitor and grants are bounded.
+    private final java.util.LinkedHashMap<String,String> audioGrants = new java.util.LinkedHashMap<String,String>(128,0.75f,true) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String,String> eldest) { return size()>128; }
+    };
+    private static String audioGrantKey(String id,String message) { return id+":"+message; }
+    private static String audioGrantValue(JSONObject item) throws Exception { return item.getString("mime")+":"+item.getLong("size"); }
     private JSONObject audioInfo(String id,String message) throws Exception {
+        String key=audioGrantKey(id,message); audioGrants.remove(key);
         JSONObject item=audioAttachment(id,message);
         byte[] first=attachments.get(id,message,0);
         try { validateAudioFirst(item,first); }
         finally { java.util.Arrays.fill(first,(byte)0); }
-        return okay().put("size",item.getLong("size")).put("chunk_size",AttachmentStore.CHUNK);
+        JSONObject info=okay().put("size",item.getLong("size")).put("chunk_size",AttachmentStore.CHUNK);
+        audioGrants.put(key,audioGrantValue(item)); return info;
     }
     private void validateAudioFirst(JSONObject item,byte[] first) throws Exception {
         int expected=(int)Math.min(AttachmentStore.CHUNK,item.getLong("size"));
@@ -1498,18 +1727,21 @@ public final class AndroidBackend implements PrivmsgBackend {
         int index=(Integer)rawIndex;
         JSONObject item=audioAttachment(id,message); long size=item.getLong("size");
         if(index<0 || index>=partCount(size)) throw new Exception("fragmento inválido");
-        if(index!=0) {
-            byte[] first=attachments.get(id,message,0);
-            try { validateAudioFirst(item,first); }
-            finally { java.util.Arrays.fill(first,(byte)0); }
-        }
-        byte[] chunk=attachments.get(id,message,index);
+        String key=audioGrantKey(id,message);
+        if(index!=0 && !audioGrantValue(item).equals(audioGrants.get(key))) throw new Exception("áudio indisponível");
+        // Fragment 0 (the audio header) is validated by audio_info before
+        // playback; every fragment is GCM-authenticated with AAD bound to the
+        // relation, message and index, so re-decrypting fragment 0 for every
+        // read only doubled the work under the backend lock.
+        byte[] chunk;
+        try { chunk=attachments.get(id,message,index); }
+        catch(Exception failure) { if(index==0) audioGrants.remove(key); throw failure; }
         try {
             int expected=(int)Math.min(AttachmentStore.CHUNK,size-(long)index*AttachmentStore.CHUNK);
             if(chunk.length!=expected) throw new Exception("fragmento inválido");
             if(index==0) validateAudioFirst(item,chunk);
             return okay().put("data",chunk);
-        } catch(Exception failure) { java.util.Arrays.fill(chunk,(byte)0); throw failure; }
+        } catch(Exception failure) { if(index==0) audioGrants.remove(key); java.util.Arrays.fill(chunk,(byte)0); throw failure; }
     }
     private JSONObject previewVoice(String id,String message) throws Exception {
         JSONObject c=contact(id); JSONArray list=c.getJSONArray("messages"); JSONObject found=null;
@@ -1539,9 +1771,23 @@ public final class AndroidBackend implements PrivmsgBackend {
         for(int i=0;i<list.length();i++) { JSONObject m=list.getJSONObject(i); if("attachment".equals(m.optString("type")) && message.equals(m.optString("id"))) {found=m;break;} }
         if(found==null) throw new Exception("arquivo indisponível");
         long size=found.getLong("size"), written=0; int count=partCount(size);
-        try(java.io.OutputStream out=AttachmentFiles.write(context,uri)) {
-            for(int i=0;i<count;i++) { byte[] chunk=attachments.get(id,message,i); int expected=(int)Math.min(AttachmentStore.CHUNK,size-written); if(chunk.length!=expected) throw new Exception("arquivo inválido"); out.write(chunk); written+=chunk.length; }
-            out.flush();
+        boolean complete=false;
+        try {
+            try(java.io.OutputStream out=AttachmentFiles.write(context,uri)) {
+                for(int i=0;i<count;i++) {
+                    byte[] chunk=attachments.get(id,message,i);
+                    try {
+                        int expected=(int)Math.min(AttachmentStore.CHUNK,size-written);
+                        if(chunk.length!=expected) throw new Exception("arquivo inválido");
+                        out.write(chunk); written+=chunk.length;
+                    } finally { java.util.Arrays.fill(chunk,(byte)0); }
+                }
+                out.flush();
+            }
+            complete=true;
+        } finally {
+            // Never leave a silently truncated copy that looks like a valid file.
+            if(!complete) try(java.io.OutputStream wipe=AttachmentFiles.write(context,uri)) { wipe.flush(); } catch(Exception ignored) { }
         }
         return okay();
     }
@@ -1553,7 +1799,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                 int count=partCount(m.getLong("size"));
                 // Commit removal before deleting encrypted chunks. An in-flight
                 // sender checks the saved item before advancing its cursor.
-                list.remove(i); save();
+                list.remove(i); save(); audioGrants.remove(audioGrantKey(id,message));
                 attachments.delete(id,message,count);
                 return okay();
             }
@@ -1579,12 +1825,15 @@ public final class AndroidBackend implements PrivmsgBackend {
                 // arrive if the user cancels during encryption or transmission.
                 chunk=attachments.get(id,m.getString("id"),part);
             }
-            int expected=(int)Math.min(AttachmentStore.CHUNK,size-(long)part*AttachmentStore.CHUNK);
-            if(chunk.length!=expected || m.getLong("expires")<=now()) throw new Exception("arquivo expirado ou inválido");
-            JSONObject envelope=envelope(id,c,"attachment_part").put("id",ids.getString(part)).put("attachment",m.getString("id"))
-                .put("part",part).put("parts",count).put("name",m.getString("name")).put("mime",m.getString("mime")).put("size",size)
-                .put("created",m.getLong("created")).put("expires",m.getLong("expires")).put("data",b64(chunk));
-            byte[] cipher=g.seal(envelope,c.getString("local_fpr"),c.getString("peer_fpr"));
+            byte[] cipher;
+            try {
+                int expected=(int)Math.min(AttachmentStore.CHUNK,size-(long)part*AttachmentStore.CHUNK);
+                if(chunk.length!=expected || m.getLong("expires")<=now()) throw new Exception("arquivo expirado ou inválido");
+                JSONObject envelope=envelope(id,c,"attachment_part").put("id",ids.getString(part)).put("attachment",m.getString("id"))
+                    .put("part",part).put("parts",count).put("name",m.getString("name")).put("mime",m.getString("mime")).put("size",size)
+                    .put("created",m.getLong("created")).put("expires",m.getLong("expires")).put("data",b64(chunk));
+                cipher=g.seal(envelope,c.getString("local_fpr"),c.getString("peer_fpr"));
+            } finally { java.util.Arrays.fill(chunk,(byte)0); }
             JSONObject packet=new JSONObject().put("kind","message").put("payload",b64(cipher));
             authenticatedResponse(network,c,id,bytes(packet),g,Collections.singleton("ack"),ids.getString(part));
             boolean saved=false;
@@ -1641,9 +1890,6 @@ public final class AndroidBackend implements PrivmsgBackend {
         boolean rotated=part+1==count && makeHistoryRoom(c.getJSONArray("messages"));
         if(isNew) incoming.put(attachment,partial);
         partial.put("next",part+1); seen.put(messageId,time+DEDUP_AGE); attachmentSeen.put(messageId,attachment+":"+part);
-        java.util.ArrayList<String> old=new java.util.ArrayList<>();
-        for(java.util.Iterator<String> it=seen.keys();it.hasNext();) { String k=it.next(); if(seen.optLong(k)<=time) old.add(k); }
-        for(String k:old) {seen.remove(k); attachmentSeen.remove(k);}
         if(part+1==count) {
             incoming.remove(attachment); c.getJSONArray("messages").put(new JSONObject().put("id",attachment).put("type","attachment").put("direction","in").put("name",name).put("mime",mime).put("size",size));
         }
@@ -1651,6 +1897,11 @@ public final class AndroidBackend implements PrivmsgBackend {
         if(part+1==count) MessageNotifications.received(context);
     }
 
+    /** Constant-time comparison for invitation/acceptance tokens. */
+    private static boolean secretEquals(String a,String b) {
+        if(a==null || b==null) return false;
+        return java.security.MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8),b.getBytes(StandardCharsets.UTF_8));
+    }
     private void pruneSeen(JSONObject c,long time) throws Exception {
         JSONObject seen=c.getJSONObject("seen"), attachmentSeen=c.optJSONObject("attachment_seen");
         java.util.ArrayList<String> expired=new java.util.ArrayList<>();

@@ -90,6 +90,7 @@ public final class BackendAudioStreamTest {
         check(("nostr".equals(mode)?NostrBackend.loss:TorBackend.loss).await(60,TimeUnit.SECONDS),"recibo de fragmento não foi descartado");
         until(() -> {JSONObject item=find(a,relation,"sample.mp3","out");return item!=null;},"envio ausente");
         String message=find(a,relation,"sample.mp3","out").getString("id");
+        reject(() -> a.call("audio_chunk",req(relation).put("message",message).put("index",1)),"fragmento lido sem validação inicial");
         check(Arrays.equals(sound,read(a,relation,message,sound.length)),"áudio enviado divergente");
         reject(() -> b.call("audio_info",req(relation).put("message",message)),"áudio parcialmente recebido ficou disponível");
         NostrBackend.dropCondition=null;

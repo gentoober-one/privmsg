@@ -11,9 +11,23 @@ final class BackendProvider {
     static volatile String lastVoiceMessage;
     static volatile int voicePreviews, audioChunks;
     static volatile CountDownLatch voiceStarted,voiceContinue,voiceCompleted;
+    static volatile JSONObject lastEdit;
+    static volatile CountDownLatch editCompleted;
+    static volatile CountDownLatch messageStarted,messageContinue,messageCompleted;
+    static volatile boolean messageFail;
+    static final java.util.List<JSONObject> readRequests=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     static byte[] fixture(Context context,String message) throws Exception {
-        if(message.equals(new String(new char[64]).replace('\0','a')) || message.equals(new String(new char[64]).replace('\0','b')))
-            return VoiceRecording.wav(new byte[288000],false);
+        if(message.equals(new String(new char[64]).replace('\0','a')) || message.equals(new String(new char[64]).replace('\0','b'))) {
+            byte[] samples=new byte[288000];
+            // A synthetic pattern whose loud and quiet intervals have different
+            // amplitudes, without recording or reading the device microphone.
+            for(int i=0;i<samples.length;i+=2) {
+                int amplitude=((i/12000)%2==0)?16000:1800;
+                short value=(short)(((i/2)%32<16)?amplitude:-amplitude);
+                samples[i]=(byte)value; samples[i+1]=(byte)(value>>8);
+            }
+            return VoiceRecording.wav(samples,false);
+        }
         String name=message.equals(new String(new char[64]).replace('\0','c')) ? "silence.m4a"
             : message.equals(new String(new char[64]).replace('\0','d')) ? "silence.ogg" : null;
         if(name==null)throw new Exception("fixture indisponível");
@@ -25,6 +39,23 @@ final class BackendProvider {
     }
     static PrivmsgBackend create(Context context) {
         return (action, args) -> {
+            if(action.equals("mark_read")) {
+                readRequests.add(new JSONObject(args.toString()));
+                return new JSONObject().put("ok",true);
+            }
+            if(action.equals("send_message")) {
+                CountDownLatch started=messageStarted, proceed=messageContinue, done=messageCompleted;
+                if(started!=null) started.countDown();
+                if(proceed!=null && !proceed.await(20,TimeUnit.SECONDS)) throw new Exception("tempo esgotado");
+                if(done!=null) done.countDown();
+                if(messageFail) throw new Exception("falha sintética");
+                return new JSONObject().put("ok",true);
+            }
+            if(action.equals("edit_message")) {
+                lastEdit=new JSONObject(args.toString());
+                if(editCompleted!=null) editCompleted.countDown();
+                return new JSONObject().put("ok",true);
+            }
             if(action.equals("send_voice")) {
                 byte[] audio=(byte[])args.get("audio");
                 voiceStarted.countDown();

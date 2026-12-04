@@ -50,7 +50,7 @@ public final class BackendInviteErrorsTest {
         return "privmsg" + version + ":" + Base64.getUrlEncoder().encodeToString(wrapper.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    private static String expiredInvite(Context context, AndroidBackend creator, String invite, String id, int version) throws Exception {
+    private static String inviteWithExpiry(Context context, AndroidBackend creator, String invite, String id, int version, long expires) throws Exception {
         JSONObject wrapper = new JSONObject(new String(Base64.getUrlDecoder().decode(invite.substring(9)), StandardCharsets.UTF_8));
         JSONObject state = new SecureStore(context).load().getJSONObject("contacts").getJSONObject(id);
         OpenPgp pgp = new OpenPgp(new GpgEngine(context, id));
@@ -58,8 +58,22 @@ public final class BackendInviteErrorsTest {
         String fingerprint = chat(creator, id).getString("local_fingerprint");
         byte[] signed = Base64.getUrlDecoder().decode(wrapper.getString("signed"));
         JSONObject body = new JSONObject(new String(pgp.verifySigned(signed, fingerprint), StandardCharsets.UTF_8));
-        body.put("expires", System.currentTimeMillis() / 1000 - 1);
+        body.put("expires", expires);
         wrapper.put("signed", Base64.getUrlEncoder().encodeToString(pgp.sign(body.toString().getBytes(StandardCharsets.UTF_8), fingerprint)));
+        return encode(wrapper, version);
+    }
+
+    private static String inviteWithMalformedSignedBody(Context context, AndroidBackend creator, String invite, String id, int version) throws Exception {
+        return inviteWithSignedBody(context, creator, invite, id, version, "{".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String inviteWithSignedBody(Context context, AndroidBackend creator, String invite, String id, int version, byte[] body) throws Exception {
+        JSONObject wrapper = new JSONObject(new String(Base64.getUrlDecoder().decode(invite.substring(9)), StandardCharsets.UTF_8));
+        JSONObject state = new SecureStore(context).load().getJSONObject("contacts").getJSONObject(id);
+        OpenPgp pgp = new OpenPgp(new GpgEngine(context, id));
+        pgp.setPassphrase(state.getString("gpg_passphrase").getBytes(StandardCharsets.US_ASCII));
+        String fingerprint = chat(creator, id).getString("local_fingerprint");
+        wrapper.put("signed", Base64.getUrlEncoder().encodeToString(pgp.sign(body, fingerprint)));
         return encode(wrapper, version);
     }
 
@@ -78,9 +92,11 @@ public final class BackendInviteErrorsTest {
         String accept = version == 1 ? "accept_invite" : "accept_invite_v2";
         String invite = creator.call(create, new JSONObject().put("alias", "Teste")).getString("invite");
         String id = creator.call("status", new JSONObject()).getJSONArray("contacts").getJSONObject(0).getString("id");
-        String expired = expiredInvite(creatorContext, creator, invite, id, version);
+        String expired = inviteWithExpiry(creatorContext, creator, invite, id, version, System.currentTimeMillis() / 1000 - 1);
         expect("expired", () -> second.call(accept, args(expired)));
         expect("invalid", () -> second.call(accept, args("privmsg" + version + ":broken")));
+        String malformed = inviteWithMalformedSignedBody(creatorContext, creator, invite, id, version);
+        expect("invalid", () -> second.call(accept, args(malformed)));
         check(second.call("status", new JSONObject()).getJSONArray("contacts").length() == 0, "invalid invitation created contact");
 
         String firstId = first.call(accept, args(invite)).getString("relation");
@@ -152,9 +168,79 @@ public final class BackendInviteErrorsTest {
         TorBackend.closeContext(secondContext);
     }
 
+    private static void clockSkew(String root, int version) throws Exception {
+        Context creatorContext = new Context(new File(root, "clock-creator-" + version));
+        Context aheadContext = new Context(new File(root, "clock-ahead-" + version));
+        Context behindContext = new Context(new File(root, "clock-behind-" + version));
+        Context invalidContext = new Context(new File(root, "clock-invalid-" + version));
+        AndroidBackend creator = new AndroidBackend(creatorContext);
+        AndroidBackend ahead = new AndroidBackend(aheadContext);
+        AndroidBackend behind = new AndroidBackend(behindContext);
+        AndroidBackend invalid = new AndroidBackend(invalidContext);
+        for (AndroidBackend backend : new AndroidBackend[]{creator, ahead, behind, invalid})
+            backend.call("create_profile", new JSONObject());
+        String create = version == 1 ? "create_invite" : "create_invite_v2";
+        String accept = version == 1 ? "accept_invite" : "accept_invite_v2";
+        String invite = creator.call(create, new JSONObject().put("alias", "Teste")).getString("invite");
+        String id = creator.call("status", new JSONObject()).getJSONArray("contacts").getJSONObject(0).getString("id");
+        long originalExpiry = new SecureStore(creatorContext).load().getJSONObject("contacts").getJSONObject(id).getLong("invite_expires");
+        String later = inviteWithExpiry(creatorContext, creator, invite, id, version, originalExpiry + 1200);
+        String earlier = inviteWithExpiry(creatorContext, creator, invite, id, version, originalExpiry - 1200);
+        String tooLate = inviteWithExpiry(creatorContext, creator, invite, id, version, originalExpiry + 7200);
+        TorBackend.networkSuspended = true;
+        try {
+            check(!ahead.call(accept, args(later)).getString("relation").isEmpty(), "20-minute-ahead invite rejected");
+            check(!behind.call(accept, args(earlier)).getString("relation").isEmpty(), "20-minute-behind invite rejected");
+            expect("invalid", () -> invalid.call(accept, args(tooLate)));
+        } finally {
+            TorBackend.networkSuspended = false;
+            TorBackend.closeContext(creatorContext);
+            TorBackend.closeContext(aheadContext);
+            TorBackend.closeContext(behindContext);
+            TorBackend.closeContext(invalidContext);
+        }
+    }
+
+    private static void malformedBody(String root, int version) throws Exception {
+        Context creatorContext = new Context(new File(root, "malformed-creator-" + version));
+        Context receiverContext = new Context(new File(root, "malformed-receiver-" + version));
+        AndroidBackend creator = new AndroidBackend(creatorContext);
+        AndroidBackend receiver = new AndroidBackend(receiverContext);
+        creator.call("create_profile", new JSONObject());
+        receiver.call("create_profile", new JSONObject());
+        String create = version == 1 ? "create_invite" : "create_invite_v2";
+        String accept = version == 1 ? "accept_invite" : "accept_invite_v2";
+        String invite = creator.call(create, new JSONObject().put("alias", "Teste")).getString("invite");
+        String id = creator.call("status", new JSONObject()).getJSONArray("contacts").getJSONObject(0).getString("id");
+        String malformed = inviteWithMalformedSignedBody(creatorContext, creator, invite, id, version);
+        expect("invalid", () -> receiver.call(accept, args(malformed)));
+        for (byte[] body : new byte[][] {"{\"a\":}".getBytes(StandardCharsets.UTF_8),
+                "{\"a\":1,\"a\":2}".getBytes(StandardCharsets.UTF_8), new byte[] {(byte) 0xff}}) {
+            String invalid = inviteWithSignedBody(creatorContext, creator, invite, id, version, body);
+            expect("invalid", () -> receiver.call(accept, args(invalid)));
+        }
+        check(receiver.call("status", new JSONObject()).getJSONArray("contacts").length() == 0, "malformed body created contact");
+        TorBackend.closeContext(creatorContext);
+        TorBackend.closeContext(receiverContext);
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length > 1 && "malformed-only".equals(args[1])) {
+            malformedBody(args[0], 1);
+            malformedBody(args[0], 2);
+            System.out.println("PASS: corpo JSON malformado com assinatura válida gera invalid (v1/v2, GnuPG real, Tor simulado)");
+            return;
+        }
+        if (args.length > 1 && "clock-only".equals(args[1])) {
+            clockSkew(args[0], 1);
+            clockSkew(args[0], 2);
+            System.out.println("PASS: diferenças de relógio simuladas de ±20 min aceitas e +2 h recusada (v1/v2, GnuPG real, Tor simulado)");
+            return;
+        }
         runVersion(args[0], 1);
         runVersion(args[0], 2);
+        clockSkew(args[0], 1);
+        clockSkew(args[0], 2);
         System.out.println("PASS: erros de convite v1/v2 e recusa autenticada de segundo aceite com reinício (GnuPG real, Tor simulado)");
     }
 }

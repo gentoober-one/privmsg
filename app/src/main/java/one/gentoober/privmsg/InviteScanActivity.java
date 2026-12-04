@@ -62,14 +62,23 @@ public final class InviteScanActivity extends Activity {
     private volatile boolean frontFacing;
     private volatile int autofocusMode=CaptureRequest.CONTROL_AF_MODE_OFF;
 
+    // Palette shared with MainActivity/SettingsActivity.
+    private static final int BG=0xFF0B0A10, BAR=0xFF1B1328, FG=0xFFF2EEFA, MUTED=0xFF9C94B0, GREEN=0xFF3DDC84;
     private String text(String portuguese,String english) { return AppLanguage.english(this) ? english : portuguese; }
+    private static android.graphics.drawable.GradientDrawable shape(int color,float radius) {
+        android.graphics.drawable.GradientDrawable d=new android.graphics.drawable.GradientDrawable();d.setColor(color);d.setCornerRadius(radius);return d;
+    }
+    private static android.graphics.drawable.RippleDrawable ripple(android.graphics.drawable.Drawable content,android.graphics.drawable.Drawable mask) {
+        return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33B78CFF),content,mask);
+    }
     private int dp(int size) { return (int)(size*getResources().getDisplayMetrics().density+.5f); }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         setResult(RESULT_CANCELED);
         ScreenCaptureSettings.apply(this,getWindow());
-        FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
+        getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+        FrameLayout root=new FrameLayout(this);root.setBackgroundColor(BG);
         preview=new TextureView(this);
         preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override public void onSurfaceTextureAvailable(SurfaceTexture surface,int width,int height) { startIfReady(); }
@@ -79,14 +88,28 @@ public final class InviteScanActivity extends Activity {
         });
         root.addView(preview,new FrameLayout.LayoutParams(-1,-1));
         root.addView(new Finder(this),new FrameLayout.LayoutParams(-1,-1));
-        LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.VERTICAL);header.setBackgroundColor(0xb9000000);
-        header.setPadding(dp(18),dp(14),dp(18),dp(14));
-        TextView title=new TextView(this);title.setTextColor(Color.WHITE);title.setTextSize(20);title.setText(text("Ler convite por QR","Scan invitation QR"));
-        status=new TextView(this);status.setTextColor(0xffddd4ec);status.setTextSize(14);
+        LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.HORIZONTAL);header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setBackgroundColor(BAR);header.setPadding(0,0,dp(18),0);header.setMinimumHeight(dp(60));
+        TextView back=new TextView(this);back.setText("←");back.setTextSize(15);back.setTextColor(FG);back.setGravity(Gravity.CENTER);
+        back.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
+        back.setContentDescription(text("Voltar","Back"));
+        android.graphics.drawable.GradientDrawable backMask=new android.graphics.drawable.GradientDrawable();backMask.setShape(android.graphics.drawable.GradientDrawable.OVAL);backMask.setColor(Color.WHITE);
+        back.setBackground(ripple(null,backMask));back.setOnClickListener(v -> finish());
+        header.addView(back,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        LinearLayout headings=new LinearLayout(this);headings.setOrientation(LinearLayout.VERTICAL);headings.setPadding(0,dp(8),0,dp(8));
+        TextView title=new TextView(this);title.setTextColor(FG);title.setTextSize(18);title.setText(text("Ler convite por QR","Scan invitation QR"));
+        title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));title.setAccessibilityHeading(true);
+        status=new TextView(this);status.setTextColor(MUTED);status.setTextSize(13);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText(text("Aponte a câmera para o QR do convite.","Point the camera at the invitation QR."));
-        header.addView(title);header.addView(status);
+        headings.addView(title);headings.addView(status);
+        header.addView(headings,new LinearLayout.LayoutParams(0,-2,1));
         FrameLayout.LayoutParams top=new FrameLayout.LayoutParams(-1,-2,Gravity.TOP);root.addView(header,top);
         Button cancel=new Button(this);cancel.setAllCaps(false);cancel.setText(text("Cancelar","Cancel"));
+        cancel.setTextSize(15);cancel.setTextColor(FG);cancel.setMinHeight(dp(48));cancel.setMinimumWidth(0);cancel.setStateListAnimator(null);
+        cancel.setPadding(dp(28),dp(8),dp(28),dp(8));
+        android.graphics.drawable.GradientDrawable cancelFill=shape(0xE61E1929,dp(24));cancelFill.setStroke(dp(1),0x40B78CFF);
+        cancel.setBackground(ripple(cancelFill,shape(Color.WHITE,dp(24))));
         cancel.setOnClickListener(v -> finish());
         FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
         bottom.bottomMargin=dp(20);root.addView(cancel,bottom);
@@ -99,7 +122,7 @@ public final class InviteScanActivity extends Activity {
                 left=insets.getSystemWindowInsetLeft();topInset=insets.getSystemWindowInsetTop();
                 right=insets.getSystemWindowInsetRight();bottomInset=insets.getSystemWindowInsetBottom();
             }
-            header.setPadding(dp(18)+left,dp(14)+topInset,dp(18)+right,dp(14));
+            header.setPadding(left,topInset,dp(18)+right,0);
             FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)cancel.getLayoutParams();p.bottomMargin=dp(20)+bottomInset;cancel.setLayoutParams(p);
             return insets;
         });
@@ -271,7 +294,7 @@ public final class InviteScanActivity extends Activity {
                     luminance=InviteQrScanner.copyLuma(source,planes[0].getRowStride(),planes[0].getPixelStride(),width,height);
                 } finally {image.close();}
             }
-            String value=InviteQrScanner.decode(luminance,width,height);
+            String value=InviteInput.normalize(InviteQrScanner.decode(luminance,width,height));
             if(value==null)return;
             if(!InviteInput.looksComplete(value)) {
                 long now=SystemClock.elapsedRealtime();
@@ -308,13 +331,33 @@ public final class InviteScanActivity extends Activity {
         preview.setTransform(matrix);
     }
     private static final class Finder extends View {
-        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        Finder(Activity activity) {super(activity);setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);}
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG), shade=new Paint();
+        private final android.graphics.Path hole=new android.graphics.Path();
+        Finder(Activity activity) {
+            super(activity);setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            paint.setStyle(Paint.Style.STROKE);paint.setStrokeCap(Paint.Cap.ROUND);shade.setColor(0x990B0A10);
+        }
         @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);float side=Math.min(getWidth()*.78f,getHeight()*.56f);
+            super.onDraw(canvas);float density=getResources().getDisplayMetrics().density;
+            float side=Math.min(getWidth()*.78f,getHeight()*.56f),radius=20*density;
             float left=(getWidth()-side)/2,top=(getHeight()-side)/2;
-            paint.setColor(0xddaf83df);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(4*getResources().getDisplayMetrics().density);
-            canvas.drawRoundRect(left,top,left+side,top+side,20,20,paint);
+            // Dim the camera outside the target area, then draw the frame and green corners.
+            hole.reset();hole.setFillType(android.graphics.Path.FillType.EVEN_ODD);
+            hole.addRect(0,0,getWidth(),getHeight(),android.graphics.Path.Direction.CW);
+            hole.addRoundRect(left,top,left+side,top+side,radius,radius,android.graphics.Path.Direction.CW);
+            canvas.drawPath(hole,shade);
+            paint.setColor(0x66B78CFF);paint.setStrokeWidth(1.5f*density);
+            canvas.drawRoundRect(left,top,left+side,top+side,radius,radius,paint);
+            paint.setColor(GREEN);paint.setStrokeWidth(4*density);float arm=side*.16f;
+            float r=left+side,b=top+side;
+            canvas.drawLine(left,top+radius,left,top+arm,paint);canvas.drawLine(left+radius,top,left+arm,top,paint);
+            canvas.drawLine(r,top+radius,r,top+arm,paint);canvas.drawLine(r-radius,top,r-arm,top,paint);
+            canvas.drawLine(left,b-radius,left,b-arm,paint);canvas.drawLine(left+radius,b,left+arm,b,paint);
+            canvas.drawLine(r,b-radius,r,b-arm,paint);canvas.drawLine(r-radius,b,r-arm,b,paint);
+            canvas.drawArc(left,top,left+2*radius,top+2*radius,180,90,false,paint);
+            canvas.drawArc(r-2*radius,top,r,top+2*radius,270,90,false,paint);
+            canvas.drawArc(left,b-2*radius,left+2*radius,b,90,90,false,paint);
+            canvas.drawArc(r-2*radius,b-2*radius,r,b,0,90,false,paint);
         }
     }
 }

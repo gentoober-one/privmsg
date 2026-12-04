@@ -9,7 +9,6 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -43,20 +42,18 @@ public final class SettingsActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setBackgroundColor(BAR);
 
-        Button back = new Button(this);
-        back.setText("←");
-        back.setTextSize(20);
-        back.setTextColor(FG);
-        back.setAllCaps(false);
+        // Same back affordance as the conversation header in MainActivity.
+        TextView back = label("←", 15, FG, true);
+        back.setGravity(Gravity.CENTER);
         back.setContentDescription(AppLanguage.tr(this, "Voltar"));
-        back.setMinWidth(0);
-        back.setMinimumWidth(0);
-        back.setPadding(0, 0, 0, 0);
-        back.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33B78CFF), null, shape(Color.WHITE, dp(24))));
+        GradientDrawable backMask = new GradientDrawable();
+        backMask.setShape(GradientDrawable.OVAL);
+        backMask.setColor(Color.WHITE);
+        back.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33B78CFF), null, backMask));
         back.setOnClickListener(view -> finish());
         header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-        TextView heading = label(AppLanguage.tr(this, "Configurações"), 20, FG, true);
+        TextView heading = label(AppLanguage.tr(this, "Configurações"), 18, FG, true);
         heading.setAccessibilityHeading(true);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         screen.addView(header, new LinearLayout.LayoutParams(-1, dp(60)));
@@ -96,7 +93,7 @@ public final class SettingsActivity extends Activity {
         screenCapture.setText(AppLanguage.tr(this, "Permitir capturas de tela"));
         screenCapture.setTextColor(FG);
         screenCapture.setTextSize(16);
-        screenCapture.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        screenCapture.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         screenCapture.setMinHeight(dp(48));
         screenCapture.setSwitchPadding(dp(12));
         screenCapture.setThumbTintList(controlTint(0xFFE2DDED));
@@ -154,7 +151,7 @@ public final class SettingsActivity extends Activity {
         result.setText(value);
         result.setTextSize(size);
         result.setTextColor(color);
-        if (bold) result.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        result.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
         return result;
     }
 

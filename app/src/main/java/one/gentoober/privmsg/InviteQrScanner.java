@@ -9,7 +9,6 @@ import com.google.zxing.common.HybridBinarizer;
 import com.google.zxing.qrcode.QRCodeReader;
 import java.nio.ByteBuffer;
 import java.util.Collections;
-import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.Map;
 
@@ -41,6 +40,8 @@ final class InviteQrScanner {
         Map<DecodeHintType,Object> hints=new EnumMap<>(DecodeHintType.class);
         hints.put(DecodeHintType.POSSIBLE_FORMATS,Collections.singletonList(BarcodeFormat.QR_CODE));
         hints.put(DecodeHintType.TRY_HARDER,Boolean.TRUE);
+        // Try the camera frame as-is first. Some rotated high-density QRs are
+        // not detected in that orientation, so rotate only after a failed try.
         byte[] current=luminance;
         try {
             for(int turn=0;turn<4;turn++) {
@@ -53,11 +54,11 @@ final class InviteQrScanner {
                 if(turn<3) {
                     byte[] next=new byte[current.length];
                     for(int y=0;y<height;y++)for(int x=0;x<width;x++)next[x*height+(height-1-y)]=current[y*width+x];
-                    if(current!=luminance)Arrays.fill(current,(byte)0);
+                    if(current!=luminance)java.util.Arrays.fill(current,(byte)0);
                     current=next;int t=width;width=height;height=t;
                 }
             }
             return null;
-        } finally { if(current!=luminance)Arrays.fill(current,(byte)0); }
+        } finally { if(current!=luminance)java.util.Arrays.fill(current,(byte)0); }
     }
 }

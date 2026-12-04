@@ -84,11 +84,21 @@ def main(args):
             with args.apk.open('rb') as src: shutil.copyfileobj(src,dest)
         adb(args.adb,args.serial,'install','--no-incremental',str(local_apk),timeout=180)
         installed = True
-        instrumentation(args.adb,args.serial,'initial')
-        print('ETAPA: reiniciando somente o pacote de teste', flush=True)
-        adb(args.adb,args.serial,'shell','am','force-stop',PACKAGE)
-        instrumentation(args.adb,args.serial,'resume')
-        print('PASS: troca Nostr, perda injetada de ACK, reinício e deduplicação', flush=True)
+        if args.reads_only:
+            instrumentation(args.adb,args.serial,'read')
+            print('PASS: confirmação de leitura Nostr e revisão de edição', flush=True)
+        elif args.edits_only:
+            instrumentation(args.adb,args.serial,'edit')
+            print('PASS: edições e recibos Nostr nos dois sentidos', flush=True)
+        elif args.voice_only:
+            instrumentation(args.adb,args.serial,'voice')
+            print('PASS: voz e recibos Nostr nos dois sentidos', flush=True)
+        else:
+            instrumentation(args.adb,args.serial,'initial')
+            print('ETAPA: reiniciando somente o pacote de teste', flush=True)
+            adb(args.adb,args.serial,'shell','am','force-stop',PACKAGE)
+            instrumentation(args.adb,args.serial,'resume')
+            print('PASS: troca Nostr, perda injetada de ACK, reinício e deduplicação', flush=True)
         completed = True
     finally:
         if installed and args.keep_on_failure and not completed:
@@ -110,6 +120,10 @@ if __name__ == '__main__':
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--adb-temp', type=Path, required=True, help='diretório temporário acessível pelo ADB host, como o Temp do Windows')
     parser.add_argument('--execute', action='store_true', help='instala e remove apenas a sonda isolada')
+    focused = parser.add_mutually_exclusive_group()
+    focused.add_argument('--edits-only', action='store_true', help='exercita apenas convites, mensagens e edições')
+    focused.add_argument('--voice-only', action='store_true', help='exercita convites, mensagens, edições e voz')
+    focused.add_argument('--reads-only', action='store_true', help='exercita confirmação de leitura em mensagens e edições')
     parser.add_argument('--keep-on-failure', action='store_true', help='preserva a sonda instalada em caso de falha para diagnóstico manual')
     args = parser.parse_args()
     if not args.execute: parser.error('passe --execute para iniciar')

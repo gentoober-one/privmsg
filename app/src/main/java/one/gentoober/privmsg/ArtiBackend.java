@@ -25,6 +25,12 @@ public final class ArtiBackend implements AutoCloseable {
     public interface Handler { byte[] receive(byte[] request) throws Exception; }
     private static final Object LOCK = new Object();
     private static final int MAX_FRAME=1024*1024, TIMEOUT=20000;
+    // Reaching an onion service (descriptor fetch, introduction and rendezvous)
+    // often exceeds 20 s on mobile, especially right after publication. Closing
+    // the SOCKS stream earlier discards the circuit being built and the retry
+    // starts from scratch. The reply may need GnuPG work on the peer (join),
+    // so it gets its own budget, kept below the peer's 60 s connection deadline.
+    private static final int ONION_CONNECT_TIMEOUT=60000, RESPONSE_TIMEOUT=50000;
     // Bound the complete inbound exchange, not just each individual read. Allow
     // time for a Tor stream to carry an attachment part and a GnuPG response.
     private static final long CONNECTION_DEADLINE_MS=60000;
@@ -508,9 +514,12 @@ public final class ArtiBackend implements AutoCloseable {
             byte[] user=token.getBytes(StandardCharsets.US_ASCII);out.writeByte(1);out.writeByte(user.length);out.write(user);out.writeByte(1);out.writeByte('x');out.flush();
             if(in.readUnsignedByte()!=1||in.readUnsignedByte()!=0)throw new IOException("Proxy indisponível");
             byte[] name=host.getBytes(StandardCharsets.US_ASCII);out.write(new byte[]{5,1,0,3,(byte)name.length});out.write(name);out.writeShort(80);out.flush();
+            socket.setSoTimeout(ONION_CONNECT_TIMEOUT);
             if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=0||in.readUnsignedByte()!=0)throw new IOException("Conexão onion indisponível");
             int atyp=in.readUnsignedByte(),len=atyp==1?4:atyp==4?16:atyp==3?in.readUnsignedByte():-1;if(len<0)throw new IOException("Resposta inválida");
-            byte[] addr=new byte[len];in.readFully(addr);in.readUnsignedShort();writeFrame(out,payload);return readFrame(in);
+            byte[] addr=new byte[len];in.readFully(addr);in.readUnsignedShort();
+            socket.setSoTimeout(TIMEOUT);writeFrame(out,payload);
+            socket.setSoTimeout(RESPONSE_TIMEOUT);return readFrame(in);
             } finally {if(owner!=null)owner.sockets.remove(socket);}
         }
     }
