@@ -1,0 +1,30 @@
+[Unit]
+Description=PrivMsg mailbox relay (TESTE, apenas loopback)
+After=network.target
+
+[Service]
+User=privmsg-relay
+Group=privmsg-relay
+WorkingDirectory=/var/lib/privmsg-relay
+Environment=PRIVMSG_RELAY_HOST=127.0.0.1
+Environment=PRIVMSG_RELAY_PORT=7447
+Environment=PRIVMSG_RELAY_URL=ws://127.0.0.1:7447
+Environment=PRIVMSG_RELAY_DB=/var/lib/privmsg-relay/mailbox.sqlite3
+Environment=PRIVMSG_RELAY_RETENTION_SECONDS=604800
+ExecStart=/usr/bin/python3 -I -S /opt/privmsg-relay/relay.py
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/privmsg-relay
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=128M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

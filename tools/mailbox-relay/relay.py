@@ -14,7 +14,8 @@ Implements only what the mailbox needs:
 Logs never contain event content, ids or public keys.
 """
 import asyncio, hashlib, json, os, secrets, sqlite3, sys, time
-import websockets
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # bip340 and vendored deps
+import websockets  # noqa: E402
 
 HOST = os.environ.get("PRIVMSG_RELAY_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PRIVMSG_RELAY_PORT", "7447"))
@@ -28,7 +29,6 @@ MAX_CONNECTIONS = int(os.environ.get("PRIVMSG_RELAY_MAX_CONNECTIONS", "64"))
 if HOST not in ("127.0.0.1", "::1", "localhost"):
     sys.exit("recusado: o relay de teste só escuta em loopback")
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bip340 import schnorr_verify  # noqa: E402
 
 def _hex(v, n): return isinstance(v, str) and len(v) == n and all(c in "0123456789abcdef" for c in v)

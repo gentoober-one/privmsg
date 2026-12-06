@@ -12,3 +12,10 @@ Teste: `python3 -I tests/mailbox/e2e_mailbox.py <helper> tools/mailbox-relay/rel
 
 ## Metadados que o relay ainda observa
 Chave pública do destinatário (tag `p`), chave do publicador autenticado (NIP-42), IP de origem (ou da VPS, via túnel), tamanho e horário de recebimento dos envelopes, e quando o destinatário consulta e apaga. Não vê remetente lógico, id da mensagem nem conteúdo (NIP-59 + NIP-44 + OpenPGP).
+
+## Implantação de teste (VPS)
+Unit `privmsg-relay-test.service` (neste diretório): usuário de sistema `privmsg-relay` sem shell e sem sudo, só loopback (`IPAddressAllow=localhost`), `ProtectSystem=strict`, `MemoryMax=128M`. Código em `/opt/privmsg-relay` (com `websockets` 15.0.1 puro-Python embutido, SHA-256 do wheel conferido com o PyPI) e dados em `/var/lib/privmsg-relay`.
+
+Acesso: `ssh -N -p 56022 -L 7447:127.0.0.1:7447 root@<vps>`, então `ws://127.0.0.1:7447`.
+Parar: `systemctl stop privmsg-relay-test`.
+Remover só o relay: `systemctl disable --now privmsg-relay-test && rm /etc/systemd/system/privmsg-relay-test.service && systemctl daemon-reload && rm -rf /opt/privmsg-relay /var/lib/privmsg-relay && userdel privmsg-relay`.
