@@ -38,7 +38,7 @@ with TemporaryDirectory(prefix="privmsg-device-mailbox-") as tmp:
                         f"ws://127.0.0.1:{port}", f"{package}.probe/one.gentoober.privmsg.MailboxProbe")
         if "PASS OpenPGP" not in result or "INSTRUMENTATION_CODE: -1" not in result:
             raise RuntimeError("instrumentação sem PASS: " + result)
-        print("PASS OpenPGP e caixa postal ARM64 em loopback, configuração, trabalho com rede e notificação genérica; um aparelho")
+        print([l for l in result.splitlines() if "resultado=" in l][0].split("resultado=",1)[1] + "; um aparelho")
     finally:
         try:
             if remote: device("reverse", "--remove", remote)

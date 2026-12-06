@@ -45,7 +45,32 @@ public final class MailboxProbe extends Instrumentation {
         };
         MailboxTransport.sync(NostrBackend.launch(c),endpoint,b[0],b[1],a[1],receive);
         if(!received[0]) throw new IllegalStateException("recepção");
+        // A full-size file part (16 KiB) sealed by ARM64 GnuPG must fit the 28 KiB envelope.
+        byte[] data=new byte[AndroidBackend.MAILBOX_PART]; new java.security.SecureRandom().nextBytes(data);
+        String file=id()+id(), plogical=AndroidBackend.mailboxPartId(file.substring(0,32),0), pfull=plogical+id();
+        JSONObject part=new JSONObject().put("v",3).put("conversation",relation).put("id",pfull).put("sender",af).put("recipient",bf)
+            .put("type","mailbox_file_part").put("mailbox_id",plogical).put("file",file).put("index",0).put("created",1).put("expires",2)
+            .put("data",Base64.getEncoder().encodeToString(data));
+        byte[] sealed=first.seal(part,af,bf);
+        if(sealed.length>28672) throw new IllegalStateException("parte excede o envelope: "+sealed.length);
+        Queue sendPart=new Queue();
+        sendPart.batch.put(plogical,Base64.getUrlEncoder().encodeToString(sealed));
+        MailboxTransport.sync(NostrBackend.launch(c),endpoint,a[0],a[1],b[1],sendPart);
+        if(!sendPart.stored) throw new IllegalStateException("publicação da parte");
+        boolean[] gotPart={false};
+        Queue receivePart=new Queue() {
+            @Override public String receive(String id,byte[] cipher) throws Exception {
+                if(!plogical.equals(id)) return "";
+                JSONObject opened=second.open(cipher,af,bf,relation,Collections.singleton("mailbox_file_part"),3);
+                gotPart[0]=java.util.Arrays.equals(data,Base64.getDecoder().decode(opened.getString("data")));
+                return gotPart[0] ? "" : null;
+            }
+        };
+        MailboxTransport.sync(NostrBackend.launch(c),endpoint,b[0],b[1],a[1],receivePart);
+        if(!gotPart[0]) throw new IllegalStateException("recepção da parte");
+        partBytes=sealed.length;
     }
+    private int partBytes;
     private android.widget.EditText relayField(android.view.View view) {
         if(view instanceof android.widget.EditText && "ws://127.0.0.1:7447".contentEquals(((android.widget.EditText)view).getHint()))
             return (android.widget.EditText)view;
@@ -97,7 +122,7 @@ public final class MailboxProbe extends Instrumentation {
             if(!scheduled) throw new IllegalStateException("trabalho com rede ausente");
         } finally { try { setRelay(screen,""); } finally { runOnMainSync(screen::finish); } }
         android.app.NotificationManager manager=c.getSystemService(android.app.NotificationManager.class);
-        MessageNotifications.received(c);
+        MessageNotifications.received(c,id()+id());
         boolean found=false;
         try {
             for(int i=0;i<50 && !found;i++) {
@@ -126,7 +151,7 @@ public final class MailboxProbe extends Instrumentation {
             try { GpgEngine.deleteRelation(c,homeA); GpgEngine.deleteRelation(c,homeB); }
             catch(Exception e) {ok=false;}
         }
-        out.putString("resultado",ok ? "PASS OpenPGP, caixa postal ARM64, configuração, trabalho com rede e notificação genérica" : "FAIL");
+        out.putString("resultado",ok ? "PASS OpenPGP, caixa postal ARM64 (texto e parte de arquivo de 16 KiB, envelope "+partBytes+" bytes), configuração, trabalho com rede e notificação genérica" : "FAIL");
         finish(ok ? Activity.RESULT_OK : Activity.RESULT_CANCELED,out);
     }
 }
