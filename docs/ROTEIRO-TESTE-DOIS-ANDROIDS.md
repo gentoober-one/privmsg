@@ -130,4 +130,21 @@ Use dois perfis descartáveis. Cada aparelho precisa de um túnel próprio em lo
 | Com a tela de B bloqueada, envie outro texto. Confira a tela bloqueada e, depois, a área de notificações desbloqueada. | Pode haver atraso do Android. Nenhum dado da relação na tela bloqueada. Quando permitida, a notificação diz “Nova mensagem”. Só abrir e exibir o texto produz ✓✓. | ____ |
 | Interrompa o relay com uma mensagem pendente e depois restabeleça. Use “Reenviar” no mesmo balão. | O histórico conserva o texto. B vê uma cópia, mesmo após reinício dos apps. | ____ |
 | Desative o campo de caixa postal em um dos lados e reabra a conversa. Reponha o mesmo endereço. | A caixa postal pausa sem enviar texto pelo relay antigo. Com o endpoint restabelecido, a fila retoma. | ____ |
-| Repita com um lado sem capacidade, uma conversa Tor e um áudio sintético. | Relações antigas mantêm o transporte original. Áudio e anexos usam a entrega ao vivo, sem passar pela caixa postal. Confira uma única recepção e reprodução completa. | ____ |
+| Repita com um lado sem capacidade (versão anterior a `mailbox-files:v1`), uma conversa Tor e um áudio sintético. | Relações antigas mantêm o transporte original. Para o lado sem capacidade, áudio e anexos usam a entrega ao vivo e o balão avisa que a entrega exige os dois online. | ____ |
+
+## Caixa postal: áudios e arquivos — NÃO EXECUTADO em dois Androids
+
+Validado no host (relay local, `PRIVMSG_MAILBOX_FILES_ONLY=1 ./tests/backend/run.sh`) e, em um único S20 FE, a selagem ARM64 de uma parte de 16 KiB (`tests/mailbox_device/run.py`). Os passos abaixo dependem de dois aparelhos. Use o pacote **Privmsg Laboratório**, perfis descartáveis, um arquivo sintético de 1 a 8 MiB e áudios sintéticos. Antes, anote o SHA-256 do arquivo no aparelho de origem (por exemplo, com um app de hash local).
+
+| Passo | Resultado esperado | Observado / horários |
+|---|---|---|
+| B em modo avião. A grava um áudio normal, um distorcido e envia um arquivo de ~3 MiB. | “Enviando ao relay: x de N partes” avança; ao final, “Aguardando destinatário”. Nenhum ✓. | ____ |
+| No meio do envio, desligue a rede de A por 30 s e religue. | A contagem não volta a zero; só as partes faltantes são enviadas. | ____ |
+| Com tudo guardado, encerre o processo de A (forçar parada). Religue B sem abrir o app. | B recebe sozinho (pode demorar, sem push); notificação genérica “Nova mensagem”. | ____ |
+| Toque na notificação em B. | Abre direto a conversa com A. Com mensagens de duas conversas, abre a lista. | ____ |
+| Em B, ouça os dois áudios inteiros e salve o arquivo; compare o SHA-256. | Áudios completos; hash idêntico; cada item aparece uma vez. | ____ |
+| Reabra A. | Os três itens passam a ✓; ✓✓ só depois de aparecerem na conversa aberta de B (sem exigir ouvir/abrir). | ____ |
+| Repita B → A trocando B entre Wi-Fi e dados e com a tela bloqueada. | Retoma sem duplicar; tela bloqueada sem prévia. | ____ |
+| Envie um arquivo e não deixe B sincronizar por mais de 7 dias (ou use o relay com retenção curta). | A mostra “Prazo de entrega expirado · toque e segure para reenviar”; o reenvio entrega. | ____ |
+| Tente um arquivo de mais de 8 MiB. | Aviso “Arquivo acima de 8 MiB não cabe na caixa postal”, nada é enviado. | ____ |
+| Crie um convite, abra o QR, feche sem escanear. Abra a conversa pendente e toque em “Ver convite”. | O mesmo convite reaparece (QR, copiar, compartilhar) até ser aceito; depois o botão some. | ____ |
