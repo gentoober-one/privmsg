@@ -5,6 +5,7 @@ use nostr::nips::nip44;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
+mod mailbox;
 
 // The relay is an explicit, user-visible choice and cannot be supplied by a
 // contact. TLS certificate validation is performed by the SDK's rustls stack.
@@ -149,6 +150,7 @@ async fn main() {
         emit(&out,json!({"op":"keys","private":keys.secret_key().to_secret_hex(),"public":keys.public_key().to_hex()}));
         return;
     }
+    if init.get("op").and_then(Value::as_str) == Some("mailbox_init") { mailbox::run(init, commands, out).await; return; }
     if init.get("op").and_then(Value::as_str) != Some("init") { return; }
     let Some(relay) = init.get("relay").and_then(Value::as_str) else { return };
     let mut allowed = relay == RELAY;
