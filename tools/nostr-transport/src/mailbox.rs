@@ -18,12 +18,19 @@ pub const VERSION: u64 = 1;
 /// so 9 days guarantees at least 7 days of retention from publication. The
 /// relay applies its own retention limit from the moment it stores the wrap.
 pub const WRAP_EXPIRATION: u64 = 9 * 24 * 3600;
-pub const MAX_MAILBOX_FRAME: usize = 48 * 1024;
+/// NIP-44 padding grows the wrap in steps; 28 KiB keeps every wrap below the
+/// test relay's 96 KiB event limit (measured: 77 KiB), 32 KiB would not (110 KiB).
+pub const MAX_MAILBOX_FRAME: usize = 28 * 1024;
 
 pub fn allowed_relay(relay: &str) -> bool {
     // Mailbox relays are explicit opt-in. Until a controlled TLS relay is
     // approved, only a loopback endpoint (local relay or SSH tunnel) is valid.
     relay.strip_prefix("ws://127.0.0.1:").and_then(|p| p.parse::<u16>().ok()).map(|p| p > 0).unwrap_or(false)
+}
+
+pub fn relay_refusal(reason: &str) -> bool {
+    ["duplicate:","pow:","blocked:","rate-limited:","invalid:","restricted:","mute:","error:","auth-required:"]
+        .iter().any(|p| reason.trim_start().starts_with(p))
 }
 
 pub fn wrap(sender: &Keys, peer: PublicKey, id: &str, data: &[u8]) -> Result<Event, &'static str> {
@@ -86,7 +93,10 @@ pub async fn run(init: Value, mut commands: mpsc::Receiver<Value>, out: Output) 
                             // envelope; it never promotes the message to ✓.
                             match tokio::time::timeout(Duration::from_secs(20), client.send_event(&event)).await {
                                 Ok(Ok(o)) if !o.success.is_empty() => emit(&out, json!({"op":"mbox_stored","id":id,"wrap":event.id.to_hex()})),
-                                Ok(Ok(_)) => emit(&out, json!({"op":"mbox_error","id":id,"code":"relay_rejected"})),
+                                // Only an explicit NIP-01 `OK false` with a machine prefix is a
+                                // rejection; a dropped connection stays retryable.
+                                Ok(Ok(o)) if !o.failed.is_empty() && o.failed.values().all(|r| relay_refusal(r)) =>
+                                    emit(&out, json!({"op":"mbox_error","id":id,"code":"relay_rejected"})),
                                 _ => emit(&out, json!({"op":"mbox_error","id":id,"code":"relay_unavailable"})),
                             }
                         });
@@ -139,6 +149,18 @@ mod tests {
         assert!(wrap(&a, b.public_key(), id, &vec![0u8; MAX_MAILBOX_FRAME + 1]).is_err());
         let exp = ev.tags.expiration().unwrap().as_secs() - ev.created_at.as_secs();
         assert_eq!(exp, WRAP_EXPIRATION);
+    }
+    #[test]
+    fn largest_frame_fits_relay_limit() {
+        let (a, b) = (Keys::generate(), Keys::generate());
+        let ev = wrap(&a, b.public_key(), "0123456789abcdef0123456789abcdef", &vec![7u8; MAX_MAILBOX_FRAME]).unwrap();
+        assert!(ev.as_json().len() < 96 * 1024);
+    }
+    #[test]
+    fn refusal_vs_disconnect() {
+        assert!(relay_refusal("rate-limited: recipient mailbox full"));
+        assert!(!relay_refusal("relay not connected"));
+        assert!(!relay_refusal("timeout"));
     }
     #[test]
     fn only_loopback_relays() {
