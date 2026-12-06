@@ -1,4 +1,6 @@
 """Local relay, disposable keyrings, and a fresh backend JVM in each phase."""
+import gzip
+import hashlib
 import os
 import socket
 import sqlite3
@@ -44,6 +46,16 @@ def phase(name, who="a"):
 def check_db(count):
     with sqlite3.connect(db) as conn:
         assert conn.execute("select count(*) from wraps").fetchone()[0] == count, "quantidade de wraps inesperada"
+
+# Frozen from f16e02c; compile under a separate name, also in source archives.
+fixture = Path("tests/backend/fixtures/AndroidBackend-pre-mailbox.java.gz").read_bytes()
+assert hashlib.sha256(fixture).hexdigest() == "7dde385ef525c6a132280fa4a053ac27805324173f79fd43839a8c5ab0d576fb"
+source = Path(work) / "PreMailboxBackend.java"
+source.write_text(gzip.decompress(fixture).decode().replace("AndroidBackend", "PreMailboxBackend"))
+subprocess.run(["javac", "-encoding", "UTF-8", "-cp", classpath, "-d", str(Path(work)/"classes"),
+                str(source), "tests/backend/src/one/gentoober/privmsg/MixedMailboxCompatibility.java"], check=True)
+subprocess.run(["java", "-cp", classpath, "one.gentoober.privmsg.MixedMailboxCompatibility", work],
+               env=env, check=True, timeout=240)
 
 phase("mixed", "m")
 print("PASS capacidades mistas e conversa Tor preservada", flush=True)
