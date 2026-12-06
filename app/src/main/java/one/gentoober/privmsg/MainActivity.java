@@ -1492,6 +1492,15 @@ public final class MainActivity extends Activity {
         String id = item.optString("id", "");
         if (!id.matches("[a-f0-9]{64}") || conversation == null) return;
         boolean textMessage = !"attachment".equals(item.optString("type"));
+        if ("out".equals(item.optString("direction")) && item.has("mailbox_id") &&
+                ("queued".equals(item.optString("delivery")) || "awaiting_recipient".equals(item.optString("delivery")))) {
+            final String relation=conversation;
+            JSONObject retry=args("relation",relation);
+            try { retry.put("id",id); } catch(org.json.JSONException invalid) { return; }
+            popup(card,new String[]{tr("Copiar"),tr("Responder"),tr("Reenviar")},new Runnable[]{() -> copyMessage(item),() -> selectReply(item),
+                () -> call("retry_mailbox",retry,result -> refreshConversation(),false)},Integer.MAX_VALUE,false);
+            return;
+        }
         if (!textMessage) {
             String mime = safeMime(item.optString("mime", "application/octet-stream"));
             if (mime.toLowerCase(java.util.Locale.ROOT).startsWith("audio/")) {
@@ -1500,7 +1509,7 @@ public final class MainActivity extends Activity {
                 popup(card, new String[]{tr("Responder"), tr("Salvar arquivo"), pending ? tr("Cancelar envio") : tr("Excluir arquivo")},
                     new Runnable[]{() -> selectReply(item), () -> saveAttachment(id,name,mime), () -> deleteAttachment(id,pending)}, 2, false);
             } else popup(card, new String[]{tr("Responder")}, new Runnable[]{() -> selectReply(item)}, Integer.MAX_VALUE, false);
-        } else if ("out".equals(item.optString("direction"))) {
+        } else if ("out".equals(item.optString("direction")) && !item.has("mailbox_id")) {
             popup(card, new String[]{tr("Copiar"), tr("Responder"), tr("Editar")},
                     new Runnable[]{() -> copyMessage(item), () -> selectReply(item), () -> editMessage(item)}, Integer.MAX_VALUE, false);
         } else {
@@ -1751,11 +1760,13 @@ public final class MainActivity extends Activity {
                         String deliveryState = item.optString("delivery", "waiting");
                         String phase = deliveryPhases == null ? "" : deliveryPhases.optString(item.optString("id", ""), "");
                         String status = "queued".equals(deliveryState) ? queuedDeliveryState(phase) : displayState(deliveryState);
+                        if ("expired".equals(item.optString("mailbox_issue"))) status=tr("Prazo de entrega expirado");
+                        if ("rejected".equals(item.optString("mailbox_issue"))) status=tr("Relay recusou a mensagem");
                         String accessibleStatus = status;
-                        if ("delivered".equals(deliveryState)) {
+                        if ("delivered".equals(deliveryState) || "displayed".equals(deliveryState)) {
                             boolean read = item.optBoolean("read", false);
                             status = read ? "✓✓" : "✓";
-                            accessibleStatus = tr(read ? "Exibida" : "Entregue");
+                            accessibleStatus = tr(read ? "Visualizada" : "Entregue");
                         }
                         if (attachment && "queued".equals(deliveryState)) {
                             JSONArray parts = item.optJSONArray("part_ids");
@@ -1869,6 +1880,7 @@ public final class MainActivity extends Activity {
             case "connected": return tr("Conectado");
             case "verified": return tr("Contato verificado");
             case "waiting": case "queued": return tr("Na fila");
+            case "awaiting_recipient": return tr("Aguardando destinatário");
             case "delivered": return tr("Entregue");
             case "expired": return tr("Prazo de entrega expirado");
             case "invite_expired": return tr("Convite expirado. Encerre a relação e peça outro convite.");
@@ -1889,6 +1901,8 @@ public final class MainActivity extends Activity {
         switch (transport) {
             case "tor": return "Tor";
             case "tor_restricted": return tr("Tor (acesso restrito)");
+            case "nostr_mailbox_paused": return tr("Nostr · Caixa postal pausada");
+            case "nostr_mailbox": return tr("Nostr · Caixa postal de texto");
             case "nostr": return "Nostr";
             default: return tr("Transporte desconhecido");
         }

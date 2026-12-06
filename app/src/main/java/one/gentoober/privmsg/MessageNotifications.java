@@ -20,6 +20,7 @@ final class MessageNotifications {
         if (manager != null) {
             boolean english = AppLanguage.english(context);
             NotificationChannel channel = new NotificationChannel(CHANNEL, english ? "Messages" : "Mensagens", NotificationManager.IMPORTANCE_HIGH);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
             channel.setDescription(english ? "Alerts you when a message or file arrives." : "Avisa quando uma mensagem ou arquivo chega.");
             manager.createNotificationChannel(channel);
         }
@@ -59,8 +60,8 @@ final class MessageNotifications {
             Notification notification = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentTitle("Privmsg")
-                .setContentText(AppLanguage.english(context) ? "New message received" : "Nova mensagem recebida")
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setContentText(AppLanguage.english(context) ? "New message" : "Nova mensagem")
+                .setVisibility(Notification.VISIBILITY_SECRET)
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(languageRefresh)

@@ -7,6 +7,15 @@ final class MainTranslations {
     static String translate(String text) {
         if (text == null) return null;
         switch (text) {
+            case "Reenviar": return "Resend";
+            case "Caixa postal Nostr para texto": return "Nostr text mailbox";
+            case "Nostr · Caixa postal pausada": return "Nostr · Mailbox paused";
+            case "Nostr · Caixa postal de texto": return "Nostr · Text mailbox";
+            case "Para novos convites Nostr. Configure o túnel local nos dois aparelhos. Deixe vazio para desligar.": return "For new Nostr invitations. Configure the local tunnel on both devices. Leave empty to turn off.";
+            case "Use ws://127.0.0.1:PORTA ou deixe vazio": return "Use ws://127.0.0.1:PORT or leave empty";
+            case "Configuração salva": return "Settings saved";
+            case "Aguardando destinatário": return "Awaiting recipient";
+            case "Relay recusou a mensagem": return "Relay rejected the message";
             case "Áudio: ": return "Audio: ";
             case "Ouvir áudio": return "Play audio";
             case "Parar áudio": return "Stop audio";
@@ -196,7 +205,7 @@ final class MainTranslations {
             case "Contato verificado": return "Contact verified";
             case "Aguardando conexão": return "Waiting for connection";
             case "Entregue": return "Delivered";
-            case "Exibida": return "Displayed";
+            case "Visualizada": return "Displayed";
             case "Na fila": return "Queued";
             case "Tor (acesso restrito)": return "Tor (restricted access)";
             case "Transporte desconhecido": return "Unknown transport";

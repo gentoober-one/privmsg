@@ -33,6 +33,9 @@ public final class SettingsActivity extends Activity {
         render();
     }
 
+    private final java.util.concurrent.ExecutorService settingsWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
+    @Override protected void onDestroy() { settingsWorker.shutdown(); super.onDestroy(); }
+
     private void render() {
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
@@ -109,6 +112,35 @@ public final class SettingsActivity extends Activity {
         captureCard.addView(detail);
         content.addView(captureCard, captureParams);
 
+        LinearLayout mailbox=card();
+        mailbox.addView(label(AppLanguage.tr(this,"Caixa postal Nostr para texto"),17,FG,true));
+        mailbox.addView(label(AppLanguage.tr(this,"Para novos convites Nostr. Configure o túnel local nos dois aparelhos. Deixe vazio para desligar."),14,MUTED,false));
+        android.widget.EditText relay=new android.widget.EditText(this);
+        relay.setSingleLine(); relay.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        relay.setTextColor(FG); relay.setHint("ws://127.0.0.1:7447"); relay.setEnabled(false);
+        mailbox.addView(relay);
+        android.widget.Button apply=new android.widget.Button(this);
+        apply.setText(AppLanguage.tr(this,"Salvar")); apply.setEnabled(false); mailbox.addView(apply);
+        content.addView(mailbox);
+        PrivmsgBackend backend=BackendProvider.create(getApplicationContext());
+        settingsWorker.execute(() -> {
+            try {
+                String initial=backend.call("mailbox_settings",new org.json.JSONObject()).getString("relay");
+                runOnUiThread(() -> { relay.setText(initial); relay.setEnabled(true); apply.setEnabled(true); });
+            } catch(Exception unavailable) { runOnUiThread(() -> relay.setError(AppLanguage.tr(this,"Perfil indisponível"))); }
+        });
+        apply.setOnClickListener(v -> {
+            String endpoint=relay.getText().toString().trim(); apply.setEnabled(false);
+            settingsWorker.execute(() -> {
+                try {
+                    backend.call("configure_mailbox",new org.json.JSONObject().put("relay",endpoint));
+                    getSharedPreferences("mailbox_worker",0).edit().putBoolean("enabled",!endpoint.isEmpty()).apply();
+                    runOnUiThread(() -> android.widget.Toast.makeText(this,AppLanguage.tr(this,"Configuração salva"),android.widget.Toast.LENGTH_SHORT).show());
+                } catch(Exception unavailable) {
+                    runOnUiThread(() -> relay.setError(AppLanguage.tr(this,"Use ws://127.0.0.1:PORTA ou deixe vazio")));
+                } finally { runOnUiThread(() -> apply.setEnabled(true)); }
+            });
+        });
         setContentView(screen);
         MainActivity.applyContentInsets(screen);
     }

@@ -14,7 +14,7 @@ public final class NotificationProbe extends Instrumentation {
     private static final String TEST_PACKAGE = "one.gentoober.privmsg.notificationprobe";
 
     private void checkNotifications(NotificationManager manager, boolean english) throws Exception {
-        String expectedMessage = english ? "New message received" : "Nova mensagem recebida";
+        String expectedMessage = english ? "New message" : "Nova mensagem";
         String expectedConnection = english ? "Privmsg active" : "Privmsg ativo";
         String expectedDetail = english ? "Background connection enabled" : "Conexão em segundo plano ativada";
         boolean message = false, foreground = false;
@@ -28,7 +28,7 @@ public final class NotificationProbe extends Instrumentation {
                 CharSequence detail = notification.extras.getCharSequence(Notification.EXTRA_TEXT, "");
                 if (item.getId() == 1) {
                     message = "Privmsg".contentEquals(title) && expectedMessage.contentEquals(detail)
-                            && notification.visibility == Notification.VISIBILITY_PRIVATE;
+                            && notification.visibility == Notification.VISIBILITY_SECRET;
                 } else if ((notification.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0) {
                     foreground = expectedConnection.contentEquals(title) && expectedDetail.contentEquals(detail);
                 }

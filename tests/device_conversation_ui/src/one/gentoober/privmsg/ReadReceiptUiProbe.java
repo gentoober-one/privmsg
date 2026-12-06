@@ -107,9 +107,9 @@ public final class ReadReceiptUiProbe extends Instrumentation {
                 ((ScrollView)field("pageScroll")).scrollTo(0,0);
                 View pending=card(0),delivered=card(1),read=card(2);
                 check(!contains(pending,"Você") && !contains(delivered,"Você") && !contains(read,"Você"),"own bubble still shows sender label");
-                check(!described(pending,"Entregue") && !described(pending,"Exibida"),"pending message appears delivered");
+                check(!described(pending,"Entregue") && !described(pending,"Visualizada"),"pending message appears delivered");
                 check(described(delivered,"Entregue") && contains(delivered,"✓"),"delivery tick absent");
-                check(described(read,"Exibida") && contains(read,"✓✓"),"read ticks absent");
+                check(described(read,"Visualizada") && contains(read,"✓✓"),"read ticks absent");
                 float density=activity.getResources().getDisplayMetrics().density;
                 check(delivered.getHeight()<=75*density,"own message bubble unnecessarily tall");
             });
