@@ -9,6 +9,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** In-process fixture only; signatures, NIP-44 and relay are tested separately. */
 public final class NostrBackend {
+    static Process launch(android.content.Context context) throws java.io.IOException {
+        String helper = System.getenv("PRIVMSG_TEST_MAILBOX_HELPER");
+        if (helper == null) throw new java.io.IOException("Helper de teste ausente");
+        return new ProcessBuilder(helper).redirectError(new java.io.File("/dev/null")).start();
+    }
+
     interface Handler { byte[] receive(String author, byte[] frame) throws Exception; }
     private static final ConcurrentHashMap<String,NostrBackend> ACTIVE=new ConcurrentHashMap<>();
     static final AtomicInteger deletionRequests=new AtomicInteger();
@@ -39,10 +45,26 @@ public final class NostrBackend {
         for(byte value:bytes) result.append(String.format(java.util.Locale.ROOT,"%02x",value&255));
         return result.toString();
     }
+    private static final java.util.Map<String,String> realKeys=new ConcurrentHashMap<>();
+    static void restoreTestPair(String secret,String pub) { realKeys.put(secret,pub); }
     private static String publicFor(String secret) throws Exception {
+        String real=realKeys.get(secret);
+        if(real!=null) return real;
         return hex(MessageDigest.getInstance("SHA-256").digest(secret.getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
     }
     public static String[] generateKeys(Context context) throws Exception {
+        if(System.getenv("PRIVMSG_TEST_MAILBOX_HELPER")!=null) {
+            Process p=launch(context);
+            try {
+                p.getOutputStream().write("{\"op\":\"keygen\"}\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                p.getOutputStream().close();
+                if(!p.waitFor(15,java.util.concurrent.TimeUnit.SECONDS)) throw new IOException("keygen timeout");
+                java.io.BufferedReader in=new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
+                org.json.JSONObject keys=new org.json.JSONObject(in.readLine());
+                restoreTestPair(keys.getString("private"),keys.getString("public"));
+                return new String[]{keys.getString("private"),keys.getString("public")};
+            } finally { p.destroyForcibly(); }
+        }
         byte[] secret=new byte[32]; new SecureRandom().nextBytes(secret);
         String privateKey=hex(secret); java.util.Arrays.fill(secret,(byte)0);
         return new String[]{privateKey,publicFor(privateKey)};

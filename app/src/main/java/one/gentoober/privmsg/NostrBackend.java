@@ -39,7 +39,7 @@ public final class NostrBackend implements AutoCloseable {
         if (value == null || value.length() > ((MAX_FRAME + 2) / 3) * 4) throw new IOException("Quadro indisponível");
         try { return Base64.decode(value, Base64.NO_WRAP); } catch (IllegalArgumentException error) { throw new IOException("Quadro indisponível"); }
     }
-    private static Process launch(Context context) throws IOException {
+    static Process launch(Context context) throws IOException {
         File binary = new File(context.getApplicationInfo().nativeLibraryDir, "libnostr-transport.so");
         return new ProcessBuilder(binary.getAbsolutePath()).redirectError(new File("/dev/null")).start();
     }

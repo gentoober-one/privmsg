@@ -263,11 +263,13 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     /** The transport is fixed when the relation is created and is never
      * switched automatically; the UI shows it so the active mode is visible. */
-    private static String transportName(JSONObject c) {
+    private String transportName(JSONObject c) {
         try {
             switch (protocolVersion(c)) {
                 case 2: return "tor_restricted";
-                case 3: return "nostr";
+                case 3:
+                    if(!negotiated(c)) return "nostr";
+                    return c.optString("mailbox_endpoint").equals(mailboxRelay()) ? "nostr_mailbox" : "nostr_mailbox_paused";
                 default: return "tor";
             }
         } catch (Exception invalid) { return "unknown"; }
@@ -439,6 +441,7 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     @Override public JSONObject call(String action, JSONObject args) throws Exception {
         try {
+            if ("mailbox_sync".equals(action)) return syncMailbox();
             if ("create_invite".equals(action) || "accept_invite".equals(action) || "create_invite_v2".equals(action) || "accept_invite_v2".equals(action) || "create_invite_v3".equals(action) || "accept_invite_v3".equals(action) || "block".equals(action) || "end".equals(action)) {
                 synchronized (lifecycle) { synchronized (this) { return callLocked(action,args); } }
             }
@@ -449,6 +452,12 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     private JSONObject callLocked(String action, JSONObject args) throws Exception {
         ensureDurableState();
+        if ("mailbox_settings".equals(action)) return okay().put("relay",mailboxRelay());
+        if ("configure_mailbox".equals(action)) {
+            String relay=args.getString("relay");
+            if (!relay.isEmpty() && !MailboxTransport.validRelay(relay)) throw new Exception("Relay inválido");
+            state.put("mailbox_relay",relay); save(); return okay();
+        }
         ensureTransportRegistered();
         switch (action) {
             case "status": return status();
@@ -461,6 +470,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             case "accept_invite_v3": return acceptInvite(args,3);
             case "get_conversation": return conversation(args.getString("relation"));
             case "confirm_fingerprints": return confirm(args.getString("relation"));
+            case "retry_mailbox": return retryMailbox(args.getString("relation"),args.getString("id"));
             case "send_message": return sendMessage(args.getString("relation"), args.getString("text"), replyReference(args));
             case "edit_message": return editMessage(args.getString("relation"), args.getString("id"), args.getString("text"));
             case "mark_read": return markRead(args.getString("relation"), args.getJSONArray("items"));
@@ -553,6 +563,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                 .put("fingerprint",fpr).put("token",c.getString("token")).put("expires",c.getLong("invite_expires")).put("nickname",c.opt("local_nickname"));
             if(version==3) {
                 if(!c.getString("local_nostr").equals(connection.address()) || !validRelay(c.optString("relay",""))) throw new Exception("identidade Nostr indisponível");
+                if(!mailboxRelay().isEmpty()) { c.put("mailbox_endpoint",mailboxRelay()); advertiseMailbox(body,c); save(); }
                 body.put("nostr",connection.address()).put("relay",c.getString("relay"));
             } else body.put("onion",connection.address());
             if(version==2) body.put("auth_private",c.getString("grant_auth_private"));
@@ -625,6 +636,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             if(pair==null || pair.length!=2 || !validNostrKey(pair[0]) || !validNostrKey(pair[1])) throw new Exception("identidade Nostr indisponível");
             c.put("protocol_v",3).put("nostr_private",pair[0]).put("local_nostr",pair[1]).put("relay",body.getString("relay"))
                 .put("peer_nostr",body.getString("nostr"));
+            if(supportsMailbox(body) && !mailboxRelay().isEmpty()) c.put("mailbox_peer",true).put("mailbox_endpoint",mailboxRelay());
         } else c.put("peer_onion",body.getString("onion"));
         if(version==2) {
             String[] pair=createAuthPair(context);
@@ -638,7 +650,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             if (!local.equals(c.optString("local_fpr")) || !peer.equals(c.optString("peer_fpr")) || !(version==3 ? body.getString("nostr") : body.getString("onion")).equals(peerAddress(c)) || c.optBoolean("blocked") || protocolVersion(c)!=version ||
                 (version==2 && (!validAuthKey(c.optString("local_auth_public")) || !validAuthKey(c.optString("grant_auth_private")) || !body.getString("auth_private").equals(c.optString("peer_auth_private"))))) throw new Exception("contato indisponível");
             JSONObject join=envelope(id,c,"join").put("token",body.getString("token")).put("nickname",c.opt("local_nickname"));
-            if(version==3) join.put("nostr",connection.address()); else join.put("onion",connection.address());
+            if(version==3) { join.put("nostr",connection.address()); advertiseMailbox(join,c); } else join.put("onion",connection.address());
             if(version==2) join.put("auth_private",c.getString("grant_auth_private"));
             byte[] cipher=g.seal(join,local,peer);
             JSONObject packet=new JSONObject().put("kind","join").put("public_key",b64(g.exportPublic(local))).put("payload",b64(cipher));
@@ -664,8 +676,215 @@ public final class AndroidBackend implements PrivmsgBackend {
         } finally { initializing.remove(id); }
     }
 
+    private final Object mailboxSync = new Object();
+
+    private String mailboxRelay() { return state.optString("mailbox_relay", ""); }
+
+    private static boolean supportsMailbox(JSONObject body) {
+        JSONArray caps = body.optJSONArray("capabilities");
+        if (caps != null) for (int i=0; i<caps.length(); i++)
+            if ("mailbox:v1".equals(caps.optString(i))) return true;
+        return false;
+    }
+    private static void advertiseMailbox(JSONObject body, JSONObject c) throws Exception {
+        if (c.has("mailbox_endpoint")) body.put("capabilities", new JSONArray().put("mailbox:v1"));
+    }
+    private static boolean negotiated(JSONObject c) {
+        return c.optInt("protocol_v") == 3 && c.has("mailbox_endpoint") && c.optBoolean("mailbox_peer");
+    }
+    private boolean mailboxActive(JSONObject c) {
+        return negotiated(c) && c.optString("mailbox_endpoint").equals(mailboxRelay())
+            && verifiedForTraffic(c) && !c.optBoolean("blocked") && !c.optBoolean("key_changed");
+    }
+    private static JSONObject table(JSONObject c, String key) throws Exception {
+        if (!c.has(key)) c.put(key,new JSONObject());
+        return c.getJSONObject(key);
+    }
+    private JSONObject retryMailbox(String relation,String target) throws Exception {
+        JSONObject c=contact(relation);
+        if (!mailboxActive(c)) throw new Exception("Caixa postal indisponível");
+        JSONObject m=messageById(c.getJSONArray("messages"),target);
+        if (m==null || !"out".equals(m.optString("direction")) || !m.has("mailbox_id")) throw new Exception("Mensagem indisponível");
+        String logical=m.getString("mailbox_id");
+        JSONObject job=table(c,"mailbox_out").optJSONObject(logical);
+        if (job==null) throw new Exception("Mensagem já entregue");
+        // A retry renews the signed expiry, retaining both the logical and OpenPGP IDs.
+        JSONObject message=envelope(relation,c,"text").put("id",target).put("text",m.getString("text"))
+            .put("created",now()).put("mailbox_id",logical);
+        message.put("expires", message.getLong("created")+QUEUE_AGE);
+        if(m.has("reply_to")) message.put("reply_to",m.getString("reply_to"));
+        OpenPgp g=pgp(relation);
+        // pgp() may release the monitor during key migration.
+        if(contact(relation)!=c || !mailboxActive(c)) throw new Exception("Contato indisponível");
+        job.put("cipher",b64(g.seal(message,c.getString("local_fpr"),c.getString("peer_fpr"))))
+            .put("publish",true).put("expires",message.getLong("expires"));
+        m.remove("mailbox_issue");
+        save();
+        return okay();
+    }
+    private void expireMailbox(JSONObject c) throws Exception {
+        JSONObject jobs=c.optJSONObject("mailbox_out");
+        if(jobs==null) return;
+        boolean changed=false;
+        for(java.util.Iterator<String> it=jobs.keys();it.hasNext();) {
+            JSONObject job=jobs.getJSONObject(it.next());
+            if(job.optLong("expires")>now()) continue;
+            JSONObject m=messageById(c.getJSONArray("messages"),job.optString("target"));
+            if(m!=null && !"expired".equals(m.optString("mailbox_issue"))) {
+                job.put("publish",false); m.put("mailbox_issue","expired"); changed=true;
+            }
+        }
+        if(changed) save();
+    }
+    private JSONObject syncMailbox() throws Exception {
+        synchronized(mailboxSync) {
+            java.util.List<String> ids=new java.util.ArrayList<>();
+            synchronized(this) {
+                JSONObject all=contacts();
+                for(java.util.Iterator<String> it=all.keys();it.hasNext();) {
+                    String id=it.next();
+                    if(mailboxActive(all.getJSONObject(id))) ids.add(id);
+                }
+            }
+            boolean success=true;
+            for(String id:ids) {
+                try { syncMailboxRelation(id); } catch(InterruptedException stop) { throw stop; }
+                catch(Exception unavailable) { success=false; }
+            }
+            return new JSONObject().put("ok",success);
+        }
+    }
+    private void syncMailboxRelation(String relation) throws Exception {
+        final String local,peer,endpoint,secret;
+        synchronized(this) {
+            JSONObject c=contact(relation);
+            if(!mailboxActive(c)) return;
+            endpoint=c.getString("mailbox_endpoint"); local=c.getString("local_nostr");
+            peer=c.getString("peer_nostr"); secret=c.getString("nostr_private");
+        }
+        MailboxTransport.sync(NostrBackend.launch(context),endpoint,secret,local,peer,new MailboxTransport.Queue() {
+            public boolean enabled() {
+                synchronized(AndroidBackend.this) {
+                    try { return mailboxActive(contact(relation)); }
+                    catch(Exception unavailable) { return false; }
+                }
+            }
+            public JSONObject outgoing() throws Exception {
+                synchronized(AndroidBackend.this) {
+                    JSONObject c=contact(relation), batch=new JSONObject();
+                    if(!mailboxActive(c)) return batch;
+                    expireMailbox(c);
+                    for (String name:new String[]{"mailbox_receipts","mailbox_out"}) {
+                        JSONObject jobs=c.optJSONObject(name);
+                        if (jobs==null) continue;
+                        for(java.util.Iterator<String> it=jobs.keys();it.hasNext() && batch.length()<100;) {
+                            String id=it.next(); JSONObject job=jobs.getJSONObject(id);
+                            if (job.optBoolean("publish",true)) batch.put(id,job.getString("cipher"));
+                        }
+                    }
+                    return batch;
+                }
+            }
+            public void result(String id,String cipher,boolean stored,String code) throws Exception {
+                synchronized(AndroidBackend.this) {
+                    JSONObject c=contact(relation);
+                    JSONObject receipts=table(c,"mailbox_receipts");
+                    JSONObject receipt=receipts.optJSONObject(id);
+                    if(receipt!=null && cipher.equals(receipt.optString("cipher"))) {
+                        if(!stored) throw new java.io.IOException("Publicação de recibo pendente");
+                        receipts.remove(id); save();
+                        return;
+                    }
+                    JSONObject job=table(c,"mailbox_out").optJSONObject(id);
+                    if(job==null || !cipher.equals(job.optString("cipher"))) return;
+                    JSONObject m=messageById(c.getJSONArray("messages"),job.getString("target"));
+                    if(m==null) return;
+                    if(stored) {
+                        if("queued".equals(m.optString("delivery"))) m.put("delivery","awaiting_recipient");
+                        m.remove("mailbox_issue"); job.put("publish",false);
+                    } else if(!"relay_unavailable".equals(code)) {
+                        m.put("mailbox_issue","rejected"); job.put("publish",false);
+                    } else { throw new java.io.IOException("Relay indisponível"); }
+                    save();
+                }
+            }
+            public String receive(String logical,byte[] cipher) throws Exception {
+                synchronized(AndroidBackend.this) { return receiveMailbox(relation,logical,cipher); }
+            }
+        });
+    }
+    private String queueMailboxReceipt(String relation, JSONObject c, OpenPgp g, String target, String logical,
+                                     int level, long revision) throws Exception {
+        JSONObject receipts=table(c,"mailbox_receipts");
+        // Coalesce retransmissions while an equivalent receipt is still queued.
+        for(java.util.Iterator<String> it=receipts.keys();it.hasNext();) {
+            String previous=it.next();
+            JSONObject pending=receipts.getJSONObject(previous);
+            if(target.equals(pending.optString("target")) && pending.optInt("level")==level && pending.optLong("revision")==revision) return previous;
+        }
+        if(receipts.length()>=500) return null;
+        JSONObject body=envelope(relation,c,"mailbox_receipt").put("reference",target)
+            .put("logical",logical).put("level",level).put("revision",revision);
+        String id=body.getString("id").substring(0,32);
+        receipts.put(id,new JSONObject().put("target",target).put("level",level).put("revision",revision)
+            .put("cipher",b64(g.seal(body,c.getString("local_fpr"),c.getString("peer_fpr")))));
+        return id;
+    }
+    private String receiveMailbox(String relation,String logical,byte[] cipher) throws Exception {
+        OpenPgp g=pgp(relation);
+        JSONObject c=contact(relation);
+        if(!mailboxActive(c)) return null;
+        String deleteAfterReceipt="";
+        JSONObject body;
+        try {
+            body=g.open(cipher,c.getString("peer_fpr"),c.getString("local_fpr"),relation,
+                new HashSet<>(java.util.Arrays.asList("text","mailbox_receipt")),3);
+        } catch(OpenPgp.AuthenticationFailure invalid) { return null; }
+        String full=body.getString("id");
+        if(!logical.equals(full.substring(0,32))) return null;
+        JSONArray history=c.getJSONArray("messages");
+        if("mailbox_receipt".equals(body.getString("type"))) {
+            int level=body.optInt("level"); String target=body.optString("reference");
+            if(!(body.opt("level") instanceof Number) || (level!=1 && level!=2) ||
+                    !target.matches("[0-9a-f]{64}") || !target.substring(0,32).equals(body.optString("logical")) ||
+                    body.optLong("revision",-1)!=0) return null;
+            JSONObject m=messageById(history,target);
+            if(m!=null && "out".equals(m.optString("direction")) && m.has("mailbox_id") &&
+                    m.getString("mailbox_id").equals(body.optString("logical"))) {
+                if(!"displayed".equals(m.optString("delivery"))) m.put("delivery","delivered");
+                if(level==2 && body.optLong("revision",-1)==m.optLong("edit_revision",0)) {
+                    m.put("read",true).put("delivery","displayed");
+                }
+                m.remove("mailbox_issue"); table(c,"mailbox_out").remove(m.getString("mailbox_id")); save();
+            }
+        } else {
+            if(!logical.equals(body.optString("mailbox_id"))) return null;
+            JSONObject seen=table(c,"mailbox_seen");
+            boolean fresh=!seen.has(logical);
+            if(!fresh && !full.equals(seen.optString(logical))) return null;
+            long created=body.optLong("created"), expires=body.optLong("expires");
+            String text=body.getString("text");
+            if(text.isEmpty() || text.getBytes(StandardCharsets.UTF_8).length>12000 || created>now()+86400 ||
+                    expires!=created+QUEUE_AGE || (fresh && expires<=now())) return null;
+            String reply=replyReference(body);
+            if(full.equals(reply) || (fresh && messageById(history,full)!=null)) return null;
+            deleteAfterReceipt=queueMailboxReceipt(relation,c,g,full,logical,1,0);
+            if(deleteAfterReceipt==null) return null; // Drain queued receipts first; relay retains this wrap.
+            boolean rotated=false;
+            if(fresh) {
+                JSONObject m=new JSONObject().put("id",full).put("direction","in").put("mailbox_id",logical).put("text",text);
+                if(reply!=null) m.put("reply_to",reply);
+                rotated=makeHistoryRoom(history); history.put(m); seen.put(logical,full);
+            }
+            save(); cleanupRotatedAttachments(rotated);
+            if(fresh) MessageNotifications.received(context);
+        }
+        syncPersistence();
+        return deleteAfterReceipt;
+    }
+
     private JSONObject conversation(String id) throws Exception {
-        JSONObject c=contact(id);
+        JSONObject c=contact(id); expireMailbox(c);
         return okay().put("alias",c.getString("alias")).put("state",contactState(id,c)).put("transport",transportName(c))
             .put("local_nickname",c.opt("local_nickname")).put("peer_nickname",c.opt("peer_nickname"))
             .put("local_fingerprint",c.optString("local_fpr","")).put("peer_fingerprint",c.optString("peer_fpr",""))
@@ -711,10 +930,10 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     private static boolean removable(JSONObject m) {
         if("queued".equals(m.optString("edit_delivery"))) return false;
-        if(pending(m)) return false;
+        if(pending(m) || (m.has("mailbox_id") && "awaiting_recipient".equals(m.optString("delivery")))) return false;
         if("in".equals(m.optString("direction"))) return true;
         return "out".equals(m.optString("direction")) &&
-            ("delivered".equals(m.optString("delivery")) || "expired".equals(m.optString("delivery")));
+            ("delivered".equals(m.optString("delivery")) || "displayed".equals(m.optString("delivery")) || "expired".equals(m.optString("delivery")));
     }
     // Call immediately before appending and saving. Never evict queued data.
     // Return true when encrypted attachment chunks may have become orphaned.
@@ -757,12 +976,23 @@ public final class AndroidBackend implements PrivmsgBackend {
         long created=now();
         JSONObject m=envelope(id,c,"text").put("text",text).put("created",created).put("expires",created+QUEUE_AGE);
         if (replyTo != null) m.put("reply_to",replyTo);
+        boolean mailbox=negotiated(c);
+        String logical=m.getString("id").substring(0,32);
+        if(mailbox) {
+            if(!mailboxActive(c)) throw new Exception("Caixa postal desativada");
+            if(table(c,"mailbox_out").length()>=MAX_PENDING) throw new Exception("Fila cheia");
+            m.put("mailbox_id",logical);
+        }
         byte[] cipher=g.seal(m,c.getString("local_fpr"),c.getString("peer_fpr"));
         JSONObject stored=new JSONObject().put("id",m.getString("id")).put("direction","out").put("text",text).put("delivery","queued").put("cipher",b64(cipher)).put("expires",m.getLong("expires"));
+        if(mailbox) {
+            stored.remove("cipher"); stored.remove("expires"); stored.put("mailbox_id",logical);
+            table(c,"mailbox_out").put(logical,new JSONObject().put("target",m.getString("id")).put("expires",m.getLong("expires")).put("cipher",b64(cipher)));
+        }
         if (replyTo != null) stored.put("reply_to",replyTo);
         boolean rotated=makeHistoryRoom(list);
         list.put(stored);
-        save(); cleanupRotatedAttachments(rotated); schedulePump(id); return okay();
+        save(); cleanupRotatedAttachments(rotated); if(!mailbox) schedulePump(id); return okay();
     }
     private static JSONObject messageById(JSONArray messages,String id) {
         if(messages!=null) for(int i=0;i<messages.length();i++) {
@@ -797,6 +1027,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         if(target==null || !target.matches("[a-f0-9]{64}") || text==null || text.isEmpty() || text.getBytes(StandardCharsets.UTF_8).length>12000) throw new Exception("mensagem inválida");
         JSONObject item=messageById(c.getJSONArray("messages"),target);
         if(item==null || !"out".equals(item.optString("direction")) || "attachment".equals(item.optString("type")) || !item.has("text") || "expired".equals(item.optString("delivery"))) throw new Exception("mensagem indisponível");
+        if(item.has("mailbox_id")) throw new Exception("Edição indisponível para texto da caixa postal");
         if(text.equals(item.optString("text"))) return okay();
         pruneExpiredEdits(c);
         if("expired".equals(item.optString("delivery"))) throw new Exception("mensagem indisponível");
@@ -832,6 +1063,12 @@ public final class AndroidBackend implements PrivmsgBackend {
             if(!target.matches("[a-f0-9]{64}") || !(raw instanceof Integer || raw instanceof Long) || rev<0 || rev>1000000 || !unique.add(target)) continue;
             JSONObject item=messageById(messages,target);
             if(item==null || !"in".equals(item.optString("direction")) || item.optLong("edit_revision",0)!=rev || item.optLong("read_marked_revision",-1)>=rev) continue;
+            if(item.has("mailbox_id")) {
+                if(!mailboxActive(c)) continue;
+                if(queueMailboxReceipt(id,c,g,target,item.getString("mailbox_id"),2,rev)==null)
+                    throw new Exception("Fila de recibos cheia");
+                item.put("read_marked_revision",rev); save(); continue;
+            }
             targets.put(new JSONObject().put("id",target).put("revision",rev)); marked.add(item);
         }
         if(targets.length()==0) return okay();
@@ -991,7 +1228,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         JSONArray messages=c.optJSONArray("messages");
         if (messages!=null) for(int i=0;i<messages.length();i++) {
             JSONObject m=messages.optJSONObject(i);
-            if (m!=null && pending(m)) return true;
+            if (m!=null && !m.has("mailbox_id") && pending(m)) return true;
         }
         return false;
     }
@@ -1072,7 +1309,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                 }
                 // Even if the first ciphertext reached the recipient while its
                 // ACK was lost, resend it unchanged until its ACK is durable.
-                if(!"delivered".equals(target.optString("delivery"))) return;
+                if(!"delivered".equals(target.optString("delivery")) && !"displayed".equals(target.optString("delivery"))) return;
             }
             JSONObject packet=new JSONObject().put("kind","message").put("payload",edit.getString("cipher"));
             authenticatedResponse(network,snapshot,id,bytes(packet),g,Collections.singleton("ack"),edit.getString("id"));
@@ -1177,7 +1414,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             String token=c.getString("accept_token");long expires=c.optLong("accept_expires");
             if(!token.matches("[a-f0-9]{64}") || expires<=now()) throw new Exception("convite expirado");
             JSONObject join=envelope(id,c,"join").put("token",token).put("nickname",c.opt("local_nickname"));
-            if(version==3) join.put("nostr",network.address()); else join.put("onion",network.address());
+            if(version==3) { join.put("nostr",network.address()); advertiseMailbox(join,c); } else join.put("onion",network.address());
             if(version==2) {
                 String grant=c.optString("grant_auth_private","");
                 if(!validAuthKey(grant)) throw new Exception("autorização indisponível");
@@ -1210,7 +1447,11 @@ public final class AndroidBackend implements PrivmsgBackend {
                     current.put("join_rejected",true).put("invite_used",true);
                     current.remove("grant_auth_private");
                     save(); cancelPump(id); rejected=true;
-                } else { current.put("joined",true); save(); c=new JSONObject(current.toString()); }
+                } else {
+                    if(version==3 && current.has("mailbox_endpoint"))
+                        current.put("mailbox_peer",current.optBoolean("mailbox_peer") && supportsMailbox(ack));
+                    current.put("joined",true); save(); c=new JSONObject(current.toString());
+                }
             } requestDeletion(network); } finally { cancelResponse(network); }
             if(rejected) return;
         }
@@ -1430,7 +1671,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                     JSONObject ref=refs.getJSONObject(i); String target=ref.getString("id"); Object raw=ref.opt("revision"); long rev=ref.optLong("revision",-1);
                     if(!target.matches("[a-f0-9]{64}") || target.equals(receiptId) || !(raw instanceof Integer || raw instanceof Long) || rev<0 || rev>1000000 || !unique.add(target)) throw new Exception("recibo inválido");
                     JSONObject item=messageById(c.getJSONArray("messages"),target);
-                    if(item!=null && !"out".equals(item.optString("direction"))) throw new Exception("recibo inválido");
+                    if(item!=null && (item.has("mailbox_id") || !"out".equals(item.optString("direction")))) throw new Exception("recibo inválido");
                 }
                 JSONObject seen=c.getJSONObject("seen"); pruneSeen(c,time);
                 if(!seen.has(receiptId)) {
@@ -1452,7 +1693,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                    created>time+86400 || expires!=created+QUEUE_AGE || expires<=time) throw new Exception("edição inválida");
                 JSONObject item=messageById(c.getJSONArray("messages"),target);
                 // The verified sender may only edit a message received from them.
-                if(item==null || !"in".equals(item.optString("direction")) || "attachment".equals(item.optString("type")) || !item.has("text")) throw new Exception("edição inválida");
+                if(item==null || item.has("mailbox_id") || !"in".equals(item.optString("direction")) || "attachment".equals(item.optString("type")) || !item.has("text")) throw new Exception("edição inválida");
                 JSONObject seen=c.getJSONObject("seen"); pruneSeen(c,time);
                 if(!seen.has(editId)) {
                     if(seen.length()>=20000) throw new Exception("limite de registros");
@@ -1467,6 +1708,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                 reply=envelope(id,c,"ack").put("reference",msg.getString("id"));
             } else {
                 if(!verifiedForTraffic(c)) throw new Exception("contato não verificado");
+                if(negotiated(c) || msg.has("mailbox_id")) throw new Exception("Transporte inválido");
                 long created=msg.getLong("created"), expires=msg.getLong("expires"), time=now();
                 String text=msg.getString("text");
                 if(created>time+86400 || expires!=created+QUEUE_AGE || expires<=time || text.getBytes(StandardCharsets.UTF_8).length>12000) throw new Exception("mensagem inválida");
@@ -1620,12 +1862,14 @@ public final class AndroidBackend implements PrivmsgBackend {
                        || !matchesAcceptedNickname(c,peerNickname) || (version==2 && !peerAuth.equals(c.optString("peer_auth_private")))) throw new Exception("convite já utilizado");
                 } else {
                     if(c.optBoolean("invite_used",true) || !secretEquals(token,c.optString("token"))) throw new Exception("convite já utilizado");
+                    if(version==3 && c.has("mailbox_endpoint")) c.put("mailbox_peer",supportsMailbox(msg));
                     c.put("peer_fpr",peer).put(version==3 ? "peer_nostr" : "peer_onion",address).put("peer_nickname",peerNickname).put("join_nickname_checked",true)
                         .put("invite_used",true).put("accepted_join_id",msg.getString("id")).put("invite_token_hash",b64(inviteTokenHash(token))).remove("token");
                     if(version==2) { c.put("peer_auth_private",peerAuth); c.remove("grant_auth_private"); }
                     save();
                 }
                 ack=envelope(id,c,"joined").put("reference",msg.getString("id"));
+                if(negotiated(c)) advertiseMailbox(ack,c);
                 syncPersistence(); schedulePump(id);
             }
             byte[] sealed=g.seal(ack,local,peer);
