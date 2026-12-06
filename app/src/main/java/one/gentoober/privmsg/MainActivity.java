@@ -149,7 +149,7 @@ public final class MainActivity extends Activity {
         return result;
     }
     private void call(String action, JSONObject input, Result callback, boolean quiet) {
-        boolean acceptingInvite = "accept_invite".equals(action) || "accept_invite_v2".equals(action) || "accept_invite_v3".equals(action);
+        boolean acceptingInvite = "accept_selected_invite".equals(action);
         boolean sendingVoice = "send_voice".equals(action);
         boolean delayedMessageProgress = !quiet && "send_message".equals(action);
         final java.util.concurrent.atomic.AtomicBoolean finished = new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -851,20 +851,28 @@ public final class MainActivity extends Activity {
             if (!InviteInput.looksComplete(code)) { alert(tr("Convite incompleto ou inválido"), tr("Confira se você copiou o convite inteiro e tente novamente.")); return; }
             JSONObject request = args("invite", code);
             if (!addNickname(request, nickname, anonymous)) return;
-            if (code.startsWith("privmsg3:")) {
-                showDialog(new CardBuilder().setTitle(tr("Conexão Nostr"))
-                    .setMessage(tr("Esta conversa usará relay.nostr.net. O relay vê seu IP, horários e volume de tráfego e pode relacionar suas conversas pelo IP. O app tenta solicitar a exclusão e define expiração. O pedido pode falhar e o relay pode guardar cópias."))
-                    .setNegativeButton(tr("Cancelar"), null)
-                    .setPositiveButton(tr("Continuar"), (confirmation, which) -> acceptValidatedInvite(dialog, request, code)).create());
-            } else acceptValidatedInvite(dialog, request, code);
+            acceptValidatedInvite(dialog,request);
         }));
         showDialog(dialog);
     }
-    private void acceptValidatedInvite(CardDialog dialog, JSONObject request, String code) {
+    private void acceptValidatedInvite(CardDialog dialog, JSONObject request) {
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(false);
-        String action = code.startsWith("privmsg3:") ? "accept_invite_v3" : code.startsWith("privmsg2:") ? "accept_invite_v2" : "accept_invite";
-        call(action, request, result -> {
-            if (result == null) { dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(true); return; }
+        call("accept_selected_invite", request, result -> {
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(true);
+            if(result==null) return;
+            if(result.has("consent")) {
+                String mode=result.optString("consent");
+                boolean mailbox="nostr_mailbox".equals(mode);
+                if(!mailbox && !"nostr".equals(mode)) return;
+                String warning=mailbox ? "O convite e os arquivos usam relay.nostr.net. Os textos e recibos ficam temporariamente no relay de caixa postal que você configurou. Ambos podem observar horários e volume de tráfego."
+                    : "Esta conversa usará relay.nostr.net. O relay vê seu IP, horários e volume de tráfego e pode relacionar suas conversas pelo IP. O app tenta solicitar a exclusão e define expiração. O pedido pode falhar e o relay pode guardar cópias.";
+                showDialog(new CardBuilder().setTitle(tr("Conexão Nostr")).setMessage(tr(warning))
+                    .setNegativeButton(tr("Cancelar"),null).setPositiveButton(tr("Continuar"),(confirmation,which) -> {
+                        try { request.put("consent",mode); } catch(org.json.JSONException invalid) { return; }
+                        acceptValidatedInvite(dialog,request);
+                    }).create());
+                return;
+            }
             dialog.dismiss();
             String id = result.optString("relation", ""); if (id.isEmpty()) loadHome(); else openConversation(id);
         }, false);

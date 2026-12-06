@@ -7,6 +7,7 @@ final class MainTranslations {
     static String translate(String text) {
         if (text == null) return null;
         switch (text) {
+            case "O convite e os arquivos usam relay.nostr.net. Os textos e recibos ficam temporariamente no relay de caixa postal que você configurou. Ambos podem observar horários e volume de tráfego.": return "The invitation and files use relay.nostr.net. Text and receipts are temporarily stored on your configured mailbox relay. Both relays can observe traffic times and volume.";
             case "Reenviar": return "Resend";
             case "Caixa postal Nostr para texto": return "Nostr text mailbox";
             case "Nostr · Caixa postal pausada": return "Nostr · Mailbox paused";

@@ -17,7 +17,10 @@ public final class BackendMailboxTest {
     }
     static String pair(AndroidBackend a,AndroidBackend b) throws Exception {
         String invitation=a.call("create_invite_v3",empty().put("alias","Teste").put("relay","wss://relay.nostr.net")).getString("invite");
-        String id=b.call("accept_invite_v3",empty().put("invite",invitation)).getString("relation");
+        JSONObject request=empty().put("invite",invitation);
+        String mode=b.call("accept_selected_invite",request).getString("consent");
+        check(b.call("status",empty()).getJSONArray("contacts").length()==0,"contato criado antes do consentimento");
+        String id=b.call("accept_selected_invite",request.put("consent",mode)).getString("relation");
         BackendTest.awaitComparison(a,id); BackendTest.awaitComparison(b,id);
         a.call("confirm_fingerprints",args(id)); b.call("confirm_fingerprints",args(id));
         until(() -> chat(a,id).optBoolean("peer_verified") && chat(b,id).optBoolean("peer_verified"),"confirmação bilateral ausente");

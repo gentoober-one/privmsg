@@ -442,7 +442,7 @@ public final class AndroidBackend implements PrivmsgBackend {
     @Override public JSONObject call(String action, JSONObject args) throws Exception {
         try {
             if ("mailbox_sync".equals(action)) return syncMailbox();
-            if ("create_invite".equals(action) || "accept_invite".equals(action) || "create_invite_v2".equals(action) || "accept_invite_v2".equals(action) || "create_invite_v3".equals(action) || "accept_invite_v3".equals(action) || "block".equals(action) || "end".equals(action)) {
+            if ("accept_selected_invite".equals(action) || "create_invite".equals(action) || "accept_invite".equals(action) || "create_invite_v2".equals(action) || "accept_invite_v2".equals(action) || "create_invite_v3".equals(action) || "accept_invite_v3".equals(action) || "block".equals(action) || "end".equals(action)) {
                 synchronized (lifecycle) { synchronized (this) { return callLocked(action,args); } }
             }
             synchronized (this) { return callLocked(action,args); }
@@ -457,6 +457,11 @@ public final class AndroidBackend implements PrivmsgBackend {
             String relay=args.getString("relay");
             if (!relay.isEmpty() && !MailboxTransport.validRelay(relay)) throw new Exception("Relay inválido");
             state.put("mailbox_relay",relay); save(); return okay();
+        }
+        if ("accept_selected_invite".equals(action)) {
+            String code=InviteInput.normalize(args.optString("invite"));
+            if(!InviteInput.looksComplete(code)) throw new PrivmsgBackend.InviteException("invalid");
+            return acceptInvite(args,code.charAt(7)-'0',true);
         }
         ensureTransportRegistered();
         switch (action) {
@@ -582,6 +587,9 @@ public final class AndroidBackend implements PrivmsgBackend {
         } finally { initializing.remove(id); }
     }
     private JSONObject acceptInvite(JSONObject args,int version) throws Exception {
+        return acceptInvite(args,version,false);
+    }
+    private JSONObject acceptInvite(JSONObject args,int version,boolean requireConsent) throws Exception {
         String invite=InviteInput.normalize(args.getString("invite")), nickname=requestedNickname(args);
         if (!state.optBoolean("profile") || invite == null || !invite.startsWith("privmsg"+version+":") || invite.length()>180000) throw new PrivmsgBackend.InviteException("invalid");
         if (contacts().length() >= MAX_CONTACTS) throw new PrivmsgBackend.InviteException("contact_limit");
@@ -617,6 +625,10 @@ public final class AndroidBackend implements PrivmsgBackend {
         if (contacts().has(id)) throw new PrivmsgBackend.InviteException("already_added");
         if (state.optJSONObject("ended") != null && state.optJSONObject("ended").optLong(id) > now()) throw new PrivmsgBackend.InviteException("ended");
         if (body.optLong("expires")<=now()) throw new PrivmsgBackend.InviteException("expired");
+        if(requireConsent && version==3) {
+            String mode=supportsMailbox(body) && !mailboxRelay().isEmpty() ? "nostr_mailbox" : "nostr";
+            if(!mode.equals(args.optString("consent"))) return okay().put("consent",mode);
+        }
         JSONObject c=null;
         try {
         OpenPgp g=pgp(id); String peer=g.importPublic(pub);
