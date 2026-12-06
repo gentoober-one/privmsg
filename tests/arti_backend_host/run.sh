@@ -20,7 +20,7 @@ chmod +x "$TEST_DIR/bin/libarti.so"
 cc -std=c11 -O2 -Wall -Wextra -Werror native/arti-supervisor.c -o "$TEST_DIR/bin/libarti-supervisor.so"
 curl -fsSL https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$TEST_DIR/json.jar"
 printf '%s  %s\n' 3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed "$TEST_DIR/json.jar" | sha256sum -c - >/dev/null
-java -jar /tmp/privmsg-android-build/ecj.jar -17 -encoding UTF-8 -classpath "$TEST_DIR/json.jar" -d "$TEST_DIR/classes" \
+java -jar "${PRIVMSG_ANDROID_CACHE:-/tmp/privmsg-android-build}/ecj.jar" -17 -encoding UTF-8 -classpath "$TEST_DIR/json.jar" -d "$TEST_DIR/classes" \
  tests/arti_backend_host/src/android/content/pm/ApplicationInfo.java tests/arti_backend_host/src/android/content/Context.java \
  tests/arti_backend_host/src/android/system/*.java tests/arti_backend_host/src/one/gentoober/privmsg/*.java \
  app/src/main/java/one/gentoober/privmsg/OnionAddress.java app/src/main/java/one/gentoober/privmsg/ArtiBackend.java

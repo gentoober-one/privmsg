@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix='privmsg-supervisor-lock-') as tmp:
             try:
                 if os.readlink('/proc/%d/exe' % child) == os.path.realpath('/bin/sleep'):
                     break
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 pass
             time.sleep(.02)
         else:
@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix='privmsg-supervisor-lock-') as tmp:
                 state = Path('/proc/%d/stat' % child).read_text().split()[2]
                 if state == 'Z':
                     break
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 break
             time.sleep(.05)
         else:
@@ -65,6 +65,11 @@ with tempfile.TemporaryDirectory(prefix='privmsg-supervisor-lock-') as tmp:
         bad = subprocess.run([launcher, '-', 'not-an-absolute-path'], timeout=5, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if bad.returncode == 0 or bad.stdout or bad.stderr:
             raise AssertionError('launcher aceitou comando inválido')
+        reported = subprocess.Popen([launcher, lock, '/bin/true'], env=dict(os.environ, PRIVMSG_REPORT_CHILD_PID='1'),
+                                    stdout=subprocess.PIPE, text=True)
+        output, _ = reported.communicate(timeout=5)
+        if reported.returncode or output.strip() != f'privmsg-child {reported.pid}':
+            raise AssertionError('PID do supervisor não corresponde ao filho')
         print('PASS: lock exclusivo após exec, encerramento após SIGKILL e recusa de caminho inválido')
     finally:
         if parent.poll() is None:

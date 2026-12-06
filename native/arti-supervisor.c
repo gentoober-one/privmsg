@@ -2,6 +2,8 @@
  * hold a POSIX lock across exec. This code does no cryptographic operations. */
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/prctl.h>
@@ -43,6 +45,8 @@ int main(int argc, char **argv) {
         if (lock_fd < 0) return 126;
     }
     if (getppid() != parent) return 127;
+    if (lock_fd >= 0 && getenv("PRIVMSG_REPORT_CHILD_PID") != NULL &&
+        dprintf(STDOUT_FILENO, "privmsg-child %ld\n", (long)getpid()) < 0) return 127;
     execv(argv[2], &argv[2]);
     if (lock_fd >= 0) close(lock_fd);
     return 127;

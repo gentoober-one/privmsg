@@ -76,6 +76,7 @@ public final class ArtiBackend implements AutoCloseable {
         final Process process;
         final Map<String,Integer> identities=new HashMap<>();
         final Set<String> failures=new HashSet<>();
+        volatile int childPid;
         int reloads;
         boolean bootstrapped;
         volatile int socksPort;
@@ -324,6 +325,7 @@ public final class ArtiBackend implements AutoCloseable {
                     if(ch=='\n'){
                         String s=line.toString();line.setLength(0);
                         synchronized(r){
+                            if(r.childPid==0) r.childPid=supervisorPid(s);
                             if(s.contains("Sufficiently bootstrapped; proxy now functional."))r.bootstrapped=true;
                             if(s.contains("Successfully reloaded configuration."))r.reloads++;
                             java.util.regex.Matcher id=java.util.regex.Pattern.compile("Using existing identity for service ([a-f0-9]{64}):").matcher(s);
@@ -336,6 +338,16 @@ public final class ArtiBackend implements AutoCloseable {
                 }
             }catch(IOException ignored){}finally{synchronized(r){r.notifyAll();}}
         },"privmsg-arti-monitor");t.setDaemon(true);t.start();
+    }
+    static int supervisorPid(String line) {
+        final String prefix="privmsg-child ";
+        if(!line.startsWith(prefix)) return 0;
+        String pid=line.substring(prefix.length());
+        return pid.matches("[1-9][0-9]{0,6}") ? Integer.parseInt(pid) : 0;
+    }
+    private static void reloadRuntime(RuntimeState r) throws IOException, android.system.ErrnoException {
+        if(r.childPid<=1 || !processAlive(r)) throw new IOException("Arti indisponível");
+        Os.kill(r.childPid,OsConstants.SIGHUP);
     }
     private static boolean processAlive(RuntimeState r){return r!=null&&r.process.isAlive();}
     // The upstream reload can report overall success even if any service failed.
@@ -419,7 +431,9 @@ public final class ArtiBackend implements AutoCloseable {
         Thread owner=new Thread(()->{
             Process child=null;
             try {
-                child=new ProcessBuilder(supervisor.getAbsolutePath(),lockFile.getAbsolutePath(),binary.getAbsolutePath(),"-c",conf.getAbsolutePath(),"proxy").redirectErrorStream(true).start();
+                ProcessBuilder builder=new ProcessBuilder(supervisor.getAbsolutePath(),lockFile.getAbsolutePath(),binary.getAbsolutePath(),"-c",conf.getAbsolutePath(),"proxy").redirectErrorStream(true);
+                builder.environment().put("PRIVMSG_REPORT_CHILD_PID","1");
+                child=builder.start();
                 synchronized(result){if(result.cancelled){child.destroyForcibly();}else result.process=child;result.notifyAll();}
                 boolean interrupted=false;
                 while(child.isAlive())try{child.waitFor();}catch(InterruptedException e){interrupted=true;}
@@ -471,7 +485,7 @@ public final class ArtiBackend implements AutoCloseable {
                     RuntimeState r=runtime;int before,events;
                     synchronized(r){before=r.reloads;events=r.identities.getOrDefault(relation,0);r.failures.remove(relation);}
                     writeAtomically(conf,config(RELATIONS,portFile));reconfigured=true;
-                    try{Os.kill((int)r.process.pid(),OsConstants.SIGHUP);}catch(android.system.ErrnoException e){throw new IOException("Falha de reconfiguração",e);}
+                    try{reloadRuntime(r);}catch(android.system.ErrnoException e){throw new IOException("Falha de reconfiguração",e);}
                     long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);boolean ready=false;
                     while(System.nanoTime()<end){
                         if(!processAlive(r))throw new IOException("Arti indisponível");
@@ -578,7 +592,7 @@ public final class ArtiBackend implements AutoCloseable {
         removeClientAuth(relation);
         if(RELATIONS.isEmpty()){stopRuntime();return;}
         RuntimeState r=runtime;if(!processAlive(r)){stopAll();return;}int count;synchronized(r){count=r.reloads;}
-        writeAtomically(conf,config(RELATIONS,portFile));Os.kill((int)r.process.pid(),OsConstants.SIGHUP);
+        writeAtomically(conf,config(RELATIONS,portFile));reloadRuntime(r);
         long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);boolean done=false;
         while(System.nanoTime()<until){if(!processAlive(r))break;synchronized(r){if(anyActiveFailure(r.failures, RELATIONS.keySet()))break;if(r.reloads>count){done=true;break;}}Thread.sleep(100);}
         if(!done)stopAll();

@@ -9,6 +9,8 @@ import java.util.concurrent.TimeUnit;
 public final class ArtiStateVisibilityTest {
     @SuppressWarnings("unchecked")
     public static void main(String[] args) throws Exception {
+        if(ArtiBackend.supervisorPid("privmsg-child 1234")!=1234 || ArtiBackend.supervisorPid("ordinary log")!=0 ||
+            ArtiBackend.supervisorPid("privmsg-child -1")!=0) throw new AssertionError("PID do supervisor inválido");
         Field lockField=ArtiBackend.class.getDeclaredField("LOCK");lockField.setAccessible(true);
         Object lock=lockField.get(null);
         Field setField=ArtiBackend.class.getDeclaredField("UNUSABLE");setField.setAccessible(true);
