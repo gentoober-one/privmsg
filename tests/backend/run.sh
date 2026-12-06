@@ -24,10 +24,15 @@ java -jar "$TEMP/ecj.jar" -17 -encoding UTF-8 -classpath "$TEMP/json.jar:$TEMP/g
  tests/openpgp/src/android/util/JsonToken.java tests/openpgp/src/android/util/JsonReader.java \
  tests/backend/src/android/util/Base64.java tests/backend/src/android/content/Context.java \
  tests/backend/src/one/gentoober/privmsg/GpgEngine.java tests/backend/src/one/gentoober/privmsg/SecureStore.java \
- tests/backend/src/one/gentoober/privmsg/TorBackend.java tests/backend/src/one/gentoober/privmsg/BackendTest.java tests/backend/src/one/gentoober/privmsg/BackendV2Test.java tests/backend/src/one/gentoober/privmsg/BackendSchedulerTest.java tests/backend/src/one/gentoober/privmsg/BackendDeliveryBatchTest.java tests/backend/src/one/gentoober/privmsg/BackendDeliveryPhaseTest.java tests/backend/src/one/gentoober/privmsg/BackendAttachmentsTest.java tests/backend/src/one/gentoober/privmsg/BackendMultiContactTest.java tests/backend/src/one/gentoober/privmsg/BackendQueueFairnessTest.java tests/backend/src/one/gentoober/privmsg/BackendHistoryLimitTest.java tests/backend/src/one/gentoober/privmsg/BackendReplyTest.java tests/backend/src/one/gentoober/privmsg/BackendReplyLegacyTest.java tests/backend/src/one/gentoober/privmsg/BackendStartConcurrencyTest.java tests/backend/src/one/gentoober/privmsg/BackendProtectionConcurrencyTest.java tests/backend/src/one/gentoober/privmsg/BackendAcceptRecoveryTest.java "$TEMP/LegacyBackend.java" \
+ tests/backend/src/one/gentoober/privmsg/TorBackend.java tests/backend/src/one/gentoober/privmsg/BackendTest.java tests/backend/src/one/gentoober/privmsg/BackendMailboxTest.java tests/backend/src/one/gentoober/privmsg/BackendV2Test.java tests/backend/src/one/gentoober/privmsg/BackendSchedulerTest.java tests/backend/src/one/gentoober/privmsg/BackendDeliveryBatchTest.java tests/backend/src/one/gentoober/privmsg/BackendDeliveryPhaseTest.java tests/backend/src/one/gentoober/privmsg/BackendAttachmentsTest.java tests/backend/src/one/gentoober/privmsg/BackendMultiContactTest.java tests/backend/src/one/gentoober/privmsg/BackendQueueFairnessTest.java tests/backend/src/one/gentoober/privmsg/BackendHistoryLimitTest.java tests/backend/src/one/gentoober/privmsg/BackendReplyTest.java tests/backend/src/one/gentoober/privmsg/BackendReplyLegacyTest.java tests/backend/src/one/gentoober/privmsg/BackendStartConcurrencyTest.java tests/backend/src/one/gentoober/privmsg/BackendProtectionConcurrencyTest.java tests/backend/src/one/gentoober/privmsg/BackendAcceptRecoveryTest.java "$TEMP/LegacyBackend.java" \
  tests/backend/src/one/gentoober/privmsg/BackendNicknameTest.java tests/backend/src/one/gentoober/privmsg/BackendNicknameMigrationTest.java tests/backend/src/one/gentoober/privmsg/BackendInviteErrorsTest.java tests/backend/src/one/gentoober/privmsg/BackendEditTest.java tests/backend/src/one/gentoober/privmsg/BackendReadTest.java tests/backend/src/one/gentoober/privmsg/BackendVoiceTest.java tests/backend/src/one/gentoober/privmsg/BackendNostrTest.java tests/backend/src/one/gentoober/privmsg/BackendAudioStreamTest.java \
  app/src/main/java/one/gentoober/privmsg/PrivmsgBackend.java app/src/main/java/one/gentoober/privmsg/InviteInput.java app/src/main/java/one/gentoober/privmsg/OpenPgp.java app/src/main/java/one/gentoober/privmsg/RelationNickname.java \
  tests/common/src/one/gentoober/privmsg/SyntheticOnions.java tests/common/src/one/gentoober/privmsg/ArtiBackend.java tests/common/src/one/gentoober/privmsg/NostrBackend.java tests/common/src/one/gentoober/privmsg/MessageNotifications.java tests/common/src/one/gentoober/privmsg/DirectorySync.java tests/common/src/one/gentoober/privmsg/AttachmentFiles.java app/src/main/java/one/gentoober/privmsg/AttachmentStore.java app/src/main/java/one/gentoober/privmsg/OnionAddress.java app/src/main/java/one/gentoober/privmsg/AudioFormats.java app/src/main/java/one/gentoober/privmsg/MailboxTransport.java app/src/main/java/one/gentoober/privmsg/AndroidBackend.java
+run_mailbox() {
+  cargo build --locked --manifest-path tools/nostr-transport/Cargo.toml
+  python3 tests/backend/mailbox.py "$TEMP" "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar"
+}
+if [ "${PRIVMSG_MAILBOX_ONLY:-0}" = 1 ]; then run_mailbox; exit; fi
 if [ "${PRIVMSG_DELIVERY_PHASE_ONLY:-0}" = 1 ]; then
   java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendDeliveryPhaseTest "$TEMP"
   exit
@@ -97,48 +102,41 @@ if [ "${PRIVMSG_START_CONCURRENCY_ONLY:-0}" = 1 ]; then
   java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendStartConcurrencyTest "$TEMP"
   exit
 fi
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendTest "$TEMP"
+# Each JVM gets its own synthetic profiles. Tests exercise shared filenames on
+# purpose, so concurrent invocations must never share a profile directory.
+jobs=${PRIVMSG_BACKEND_JOBS:-1}
+case "$jobs" in 1|2|3|4) ;; *) echo 'PRIVMSG_BACKEND_JOBS deve estar entre 1 e 4' >&2; exit 2;; esac
+xargs -P "$jobs" -I '{}' sh -eu -c '
+    root=$1
+    set -- $2
+    suite=$1
+    shift
+    profiles=$(mktemp -d "$root/p.XXXX")
+    java -cp "$root/classes:$root/json.jar:$root/gson.jar" "one.gentoober.privmsg.$suite" "$profiles" "$@"
+' sh "$TEMP" '{}' <<'CASES'
+BackendTest
+BackendDeliveryPhaseTest
+BackendAttachmentsTest
+BackendVoiceTest
+BackendNostrTest
+BackendAudioStreamTest tor
+BackendAudioStreamTest nostr
+BackendMultiContactTest
+BackendQueueFairnessTest
+BackendHistoryLimitTest
+BackendReplyTest
+BackendEditTest
+BackendReadTest
+BackendReplyLegacyTest
+BackendStartConcurrencyTest
+BackendSchedulerTest
+BackendDeliveryBatchTest
+BackendV2Test
+BackendProtectionConcurrencyTest
+BackendAcceptRecoveryTest
+BackendNicknameTest
+BackendInviteErrorsTest
+BackendNicknameMigrationTest
+CASES
 
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendDeliveryPhaseTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendAttachmentsTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendVoiceTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendNostrTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendAudioStreamTest "$TEMP" tor
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendAudioStreamTest "$TEMP" nostr
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendMultiContactTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendQueueFairnessTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendHistoryLimitTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendReplyTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendEditTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendReadTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendReplyLegacyTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendStartConcurrencyTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendSchedulerTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendDeliveryBatchTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendV2Test "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendProtectionConcurrencyTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendAcceptRecoveryTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendNicknameTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendInviteErrorsTest "$TEMP"
-
-java -cp "$TEMP/classes:$TEMP/json.jar:$TEMP/gson.jar" one.gentoober.privmsg.BackendNicknameMigrationTest "$TEMP"
+run_mailbox

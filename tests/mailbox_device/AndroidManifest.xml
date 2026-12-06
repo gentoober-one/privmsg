@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="one.gentoober.privmsg.mailboxlab.probe">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+    <application android:hasCode="true" android:allowBackup="false"/>
+    <instrumentation android:name="one.gentoober.privmsg.MailboxProbe"
+        android:targetPackage="one.gentoober.privmsg.mailboxlab"/>
+</manifest>

@@ -24,6 +24,10 @@ public final class SecureStore {
     public SecureStore(Context c) { path = c.getFilesDir().toString(); }
     public JSONObject load() throws Exception {
         if (path.equals(lockedPath)) throw new java.io.IOException("synthetic locked store");
+        if (System.getenv("PRIVMSG_TEST_MAILBOX_HELPER") != null) {
+            java.nio.file.Path snapshot=new java.io.File(path,"synthetic-state.json").toPath();
+            if(java.nio.file.Files.exists(snapshot)) return new JSONObject(java.nio.file.Files.readString(snapshot));
+        }
         return new JSONObject(files.getOrDefault(path, "{}"));
     }
     public void save(JSONObject state) throws Exception {
@@ -44,6 +48,12 @@ public final class SecureStore {
         if (path.equals(failPath)) {
             failPath=null; TorBackend.networkSuspended=true; failure.countDown();
             throw new java.io.IOException("synthetic persistence failure");
+        }
+        if (System.getenv("PRIVMSG_TEST_MAILBOX_HELPER") != null) {
+            java.nio.file.Path dir=new java.io.File(path).toPath();
+            java.nio.file.Path tmp=java.nio.file.Files.createTempFile(dir,"synthetic-", ".tmp");
+            java.nio.file.Files.writeString(tmp,state.toString());
+            java.nio.file.Files.move(tmp,dir.resolve("synthetic-state.json"),java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         }
         files.put(path, state.toString());
         sync();
