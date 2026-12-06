@@ -270,7 +270,24 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (state != null) { pendingRelation = state.getString("pendingRelation"); pendingAttachment = state.getString("pendingAttachment"); }
         backend = BackendProvider.create(getApplicationContext());
+        notificationTarget = notificationRelation(getIntent());
         showLoading();
+        loadHome();
+    }
+    // A tapped notification opens its chat once the private state is loaded.
+    private String notificationTarget;
+    private static String notificationRelation(Intent intent) {
+        String relation = intent == null ? null : intent.getStringExtra(MessageNotifications.EXTRA_RELATION);
+        return relation != null && relation.matches("[a-f0-9]{64}") ? relation : null;
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String target = notificationRelation(intent);
+        if (target == null) return;
+        if (target.equals(conversation)) { refreshConversation(); return; }
+        notificationTarget = target;
+        conversation = null;
         loadHome();
     }
     @Override public void onSaveInstanceState(Bundle state) {
@@ -498,6 +515,8 @@ public final class MainActivity extends Activity {
     private void showLoading() { frame(tr("Carregando"), tr("Abrindo seu perfil privado…")); }
     private void loadHome() { call("status", new JSONObject(), value -> {
         if (conversation != null) return;
+        String target = notificationTarget; notificationTarget = null;
+        if (value != null && target != null && hasContact(value, target)) { openConversation(target); return; }
         if (value != null) renderHome(value);
         else { frame(tr("Perfil indisponível"), tr("Não foi possível abrir o estado privado.")); button(tr("Tentar novamente"), this::loadHome); }
     }, false); }
@@ -749,6 +768,16 @@ public final class MainActivity extends Activity {
         }));
         showDialog(dialog);
     }
+    private Button inviteButton;
+    private void reopenInvite() {
+        final String relation = conversation;
+        if (relation == null) return;
+        call("show_invite", args("relation", relation), result -> {
+            if (result == null || !relation.equals(conversation)) return;
+            String invite = result.optString("invite", "");
+            if (!invite.isEmpty()) showInviteOptions(invite);
+        }, false);
+    }
     private void showInviteOptions(String invite) {
         CardDialog dialog=new CardBuilder().setTitle(tr("Convite privado"))
             .setMessage(tr("Quem tiver este convite pode tentar usá-lo. Compartilhe apenas por um canal privado. Ao copiar ou compartilhar, outros aplicativos e o histórico da área de transferência podem guardar uma cópia."))
@@ -881,7 +910,16 @@ public final class MainActivity extends Activity {
             String id = result.optString("relation", ""); if (id.isEmpty()) loadHome(); else openConversation(id);
         }, false);
     }
+    private static boolean hasContact(JSONObject status, String id) {
+        JSONArray list = status.optJSONArray("contacts");
+        if (list != null) for (int i = 0; i < list.length(); i++) {
+            JSONObject c = list.optJSONObject(i);
+            if (c != null && id.equals(c.optString("id", c.optString("relation", "")))) return true;
+        }
+        return false;
+    }
     private void openConversation(String id) {
+        MessageNotifications.opened(getApplicationContext(), id);
         clearWaveforms();
         readVisibilityGeneration++;
         readReported.clear();
@@ -915,7 +953,13 @@ public final class MainActivity extends Activity {
         verification.addView(verificationDetails, new LinearLayout.LayoutParams(0, -2, 1));
         verifyButton = cardButton(tr("Verificar"), true, false); verifyButton.setContentDescription(tr("Comparar fingerprints"));
         verifyButton.setOnClickListener(v -> verifyConversation()); verifyButton.setEnabled(false);
-        verification.addView(verifyButton); LinearLayout.LayoutParams verifyParams = new LinearLayout.LayoutParams(-1, -2); verifyParams.setMargins(dp(12), dp(8), dp(12), dp(8)); screen.addView(verification, verifyParams);
+        verification.addView(verifyButton);
+        // The invitation stays available until it is accepted or expires.
+        inviteButton = cardButton(tr("Ver convite"), false, false); inviteButton.setVisibility(View.GONE);
+        inviteButton.setOnClickListener(v -> reopenInvite());
+        LinearLayout.LayoutParams inviteParams = new LinearLayout.LayoutParams(-2, -2); inviteParams.setMargins(dp(6), 0, 0, 0);
+        verification.addView(inviteButton, inviteParams);
+        LinearLayout.LayoutParams verifyParams = new LinearLayout.LayoutParams(-1, -2); verifyParams.setMargins(dp(12), dp(8), dp(12), dp(8)); screen.addView(verification, verifyParams);
         pageScroll = new ScrollView(this); pageScroll.setFillViewport(true);
         pageScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> { scheduleVisibleReadReceipts(); scheduleVisibleWaveforms(); });
         pageScroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF120E1A, BG, 0xFF0A1410}));
@@ -1655,6 +1699,7 @@ public final class MainActivity extends Activity {
         final ScrollView scroll = pageScroll;
         JSONArray list = value.optJSONArray("messages");
         showIncomingFiles(value.optJSONArray("mailbox_incoming"));
+        if (inviteButton != null) inviteButton.setVisibility(value.optBoolean("invite_available", false) ? View.VISIBLE : View.GONE);
         boolean shouldScroll = scrollToLatest;
         scrollToLatest = false;
         java.util.Set<String> nextMessageIds = new java.util.HashSet<>();

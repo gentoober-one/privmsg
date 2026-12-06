@@ -466,6 +466,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         ensureTransportRegistered();
         switch (action) {
             case "status": return status();
+            case "show_invite": return showInvite(args.getString("relation"));
             case "create_profile": state.put("profile",true); save(); return okay();
             case "create_invite": return createInvite(alias(args),requestedNickname(args),1,null);
             case "accept_invite": return acceptInvite(args,1);
@@ -574,7 +575,11 @@ public final class AndroidBackend implements PrivmsgBackend {
             if(version==2) body.put("auth_private",c.getString("grant_auth_private"));
             JSONObject wrapper=new JSONObject().put("public_key",b64(g.exportPublic(fpr))).put("signed",b64(g.sign(bytes(body),fpr)));
             schedulePump(id);
-            return okay().put("invite","privmsg"+version+":"+b64(bytes(wrapper)));
+            String invite="privmsg"+version+":"+b64(bytes(wrapper));
+            // Keep the exact invitation (encrypted state) so it can be shown again
+            // until it is accepted, expires or the contact is ended.
+            c.put("invite_text",invite); save();
+            return okay().put("invite",invite);
         } catch (Exception e) {
             JSONObject current=contacts().optJSONObject(id);
             if (current != null) { current.put("blocked",true); save(); }
@@ -933,7 +938,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                 rotated=makeHistoryRoom(history); history.put(m); seen.put(logical,full);
             }
             save(); cleanupRotatedAttachments(rotated);
-            if(fresh) MessageNotifications.received(context);
+            if(fresh) MessageNotifications.received(context,relation);
         }
         syncPersistence();
         return deleteAfterReceipt;
@@ -1159,7 +1164,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         save(); syncPersistence();
         attachments.delete(relation,stagingId(message),parts);
         cleanupRotatedAttachments(rotated);
-        MessageNotifications.received(context);
+        MessageNotifications.received(context,relation);
         return receipt;
     }
     private static JSONArray incomingFileProgress(JSONObject c) throws Exception {
@@ -1173,6 +1178,15 @@ public final class AndroidBackend implements PrivmsgBackend {
         return out;
     }
 
+    private static boolean inviteAvailable(JSONObject c,long time) {
+        return c.has("invite_text") && !c.optBoolean("invite_used",true) && !c.optBoolean("invite_expired")
+            && !c.optBoolean("blocked") && c.optLong("invite_expires")>time;
+    }
+    private JSONObject showInvite(String id) throws Exception {
+        JSONObject c=contact(id);
+        if(!inviteAvailable(c,now())) throw new Exception("convite indisponível");
+        return okay().put("invite",c.getString("invite_text")).put("expires",c.getLong("invite_expires"));
+    }
     private JSONObject conversation(String id) throws Exception {
         JSONObject c=contact(id); expireMailbox(id,c);
         return okay().put("alias",c.getString("alias")).put("state",contactState(id,c)).put("transport",transportName(c))
@@ -1180,7 +1194,8 @@ public final class AndroidBackend implements PrivmsgBackend {
             .put("local_fingerprint",c.optString("local_fpr","")).put("peer_fingerprint",c.optString("peer_fpr",""))
             .put("local_verified",c.optBoolean("local_verified")).put("peer_verified",c.optBoolean("peer_verified"))
             .put("messages",c.getJSONArray("messages")).put("delivery_phases",deliveryPhases(id))
-            .put("mailbox_incoming",incomingFileProgress(c)).put("mailbox_files",c.optBoolean("mailbox_files"));
+            .put("mailbox_incoming",incomingFileProgress(c)).put("mailbox_files",c.optBoolean("mailbox_files"))
+            .put("invite_available",inviteAvailable(c,now()));
     }
     private JSONObject confirm(String id) throws Exception {
         JSONObject c=contact(id);
@@ -1547,7 +1562,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         if(!((c.has("accept_token") && c.optLong("accept_expires")<=now())
             || (c.has("pending_join") && c.has("join_expires") && c.optLong("join_expires")<=now()))) return false;
         c.remove("accept_token");c.remove("accept_expires");c.remove("pending_join");c.remove("join_id");c.remove("join_expires");c.remove("grant_auth_private");
-        c.put("invite_expired",true);save();return true;
+        c.put("invite_expired",true);c.remove("invite_text");save();return true;
     }
     // Acknowledged text messages can be committed in small batches: if the
     // process stops first, the recipient's durable deduplication makes a
@@ -1736,7 +1751,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                     || !c.getString("join_id").equals(current.optString("join_id")) || !c.getString("pending_join").equals(current.optString("pending_join"))) return;
                 current.remove("pending_join");current.remove("join_expires");
                 if ("join_rejected".equals(ack.optString("type"))) {
-                    current.put("join_rejected",true).put("invite_used",true);
+                    current.put("join_rejected",true).put("invite_used",true); current.remove("invite_text");
                     current.remove("grant_auth_private");
                     save(); cancelPump(id); rejected=true;
                 } else {
@@ -2022,7 +2037,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                     while(it.hasNext()) { String k=it.next(); if(seen.optLong(k)<=time) expired.add(k); }
                     for(String k:expired) { seen.remove(k); JSONObject attachmentSeen=c.optJSONObject("attachment_seen"); if(attachmentSeen!=null) attachmentSeen.remove(k); }
                     save(); cleanupRotatedAttachments(rotated);
-                    MessageNotifications.received(context);
+                    MessageNotifications.received(context,id);
                 }
                 reply=envelope(id,c,"ack").put("reference",messageId);
             }
@@ -2162,6 +2177,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                     }
                     c.put("peer_fpr",peer).put(version==3 ? "peer_nostr" : "peer_onion",address).put("peer_nickname",peerNickname).put("join_nickname_checked",true)
                         .put("invite_used",true).put("accepted_join_id",msg.getString("id")).put("invite_token_hash",b64(inviteTokenHash(token))).remove("token");
+                    c.remove("invite_text");
                     if(version==2) { c.put("peer_auth_private",peerAuth); c.remove("grant_auth_private"); }
                     save();
                 }
@@ -2522,7 +2538,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             incoming.remove(attachment); c.getJSONArray("messages").put(new JSONObject().put("id",attachment).put("type","attachment").put("direction","in").put("name",name).put("mime",mime).put("size",size));
         }
         save(); cleanupRotatedAttachments(rotated);
-        if(part+1==count) MessageNotifications.received(context);
+        if(part+1==count) MessageNotifications.received(context,id);
     }
 
     /** Constant-time comparison for invitation/acceptance tokens. */

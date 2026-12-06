@@ -61,6 +61,24 @@ public final class BackendMailboxFilesTest {
             check(chat(app,id).optBoolean("mailbox_files") && chat(b,id).optBoolean("mailbox_files"),"capacidade de arquivos não negociada");
             return;
         }
+        if(phase.equals("invite")) {
+            // The invitation can be shown again until it is accepted.
+            AndroidBackend b=new AndroidBackend(new Context(new File(work,who+"b")));
+            app.call("create_profile",empty()); b.call("create_profile",empty());
+            String invite=app.call("create_invite_v3",empty().put("alias","Teste").put("relay","wss://relay.nostr.net")).getString("invite");
+            String rel=app.call("status",empty()).getJSONArray("contacts").getJSONObject(0).getString("id");
+            check(invite.equals(app.call("show_invite",args(rel)).getString("invite")),"convite não recuperável");
+            check(chat(app,rel).getBoolean("invite_available"),"botão de convite ausente");
+            AndroidBackend again=new AndroidBackend(context);
+            check(invite.equals(again.call("show_invite",args(rel)).getString("invite")),"convite perdido após reinício");
+            JSONObject request=empty().put("invite",invite);
+            String mode=b.call("accept_selected_invite",request).getString("consent");
+            b.call("accept_selected_invite",request.put("consent",mode));
+            BackendTest.awaitComparison(app,rel);
+            check(!chat(app,rel).getBoolean("invite_available"),"convite continuou disponível após aceito");
+            reject(() -> app.call("show_invite",args(rel)),"convite aceito ainda exibido");
+            return;
+        }
         String id=contacts.keys().next();
         switch(phase) {
         case "send": {

@@ -94,7 +94,7 @@ with relay():
     phase("publish")
     with sqlite3.connect(db) as c:
         rows = c.execute("select id, raw from wraps order by stored").fetchall()
-        wid, raw = rows[len(rows) // 2]
+        wid, raw = rows[-1]  # the manifest is published first, so the newest wrap is a part
         i = raw.index('"content":"') + 40
         c.execute("update wraps set raw=? where id=?", (raw[:i] + ("A" if raw[i] != "A" else "B") + raw[i + 1:], wid))
     phase("recv", "ab")
@@ -131,3 +131,6 @@ ok("envelope vencido não chega, A vê 'prazo expirado' e o reenvio entrega")
 
 phase("old_peer")
 ok("contato sem suporte a arquivos na caixa postal: limitação sinalizada, sem troca silenciosa de transporte")
+
+phase("invite", "i")
+ok("convite pode ser reaberto após fechar o QR e após reiniciar, até ser aceito")
