@@ -52,7 +52,7 @@ fixture = Path("tests/backend/fixtures/AndroidBackend-pre-mailbox.java.gz").read
 assert hashlib.sha256(fixture).hexdigest() == "7dde385ef525c6a132280fa4a053ac27805324173f79fd43839a8c5ab0d576fb"
 source = Path(work) / "PreMailboxBackend.java"
 source.write_text(gzip.decompress(fixture).decode().replace("AndroidBackend", "PreMailboxBackend"))
-subprocess.run(["javac", "-encoding", "UTF-8", "-cp", classpath, "-d", str(Path(work)/"classes"),
+subprocess.run(["java", "-jar", str(Path(work)/"ecj.jar"), "-17", "-encoding", "UTF-8", "-cp", classpath, "-d", str(Path(work)/"classes"),
                 str(source), "tests/backend/src/one/gentoober/privmsg/MixedMailboxCompatibility.java"], check=True)
 subprocess.run(["java", "-cp", classpath, "one.gentoober.privmsg.MixedMailboxCompatibility", work],
                env=env, check=True, timeout=240)
