@@ -138,6 +138,9 @@ public final class MainActivity extends Activity {
     private final Runnable visibleReadScan = this::reportVisibleMessages;
 
     private interface Result { void accept(JSONObject value); }
+    // Fixed backend texts that explain a mailbox limitation; nothing else is shown verbatim.
+    private static final java.util.Set<String> MAILBOX_EXPLAINED = new java.util.HashSet<>(java.util.Arrays.asList(
+        "Arquivo acima de 8 MiB não cabe na caixa postal", "Caixa postal desativada", "Fila cheia"));
     private static final class ScanDraft {
         final String nickname, invite; final boolean anonymous;
         ScanDraft(String nickname, boolean anonymous, String invite) { this.nickname=nickname; this.anonymous=anonymous; this.invite=invite; }
@@ -180,10 +183,10 @@ public final class MainActivity extends Activity {
                 voiceBackendActive = true;
             }
             JSONObject result = null;
-            String errorCode = null;
+            String errorCode = null, explained = null;
             try { result = backend.call(action, input); }
             catch (PrivmsgBackend.InviteException error) { errorCode = error.code; }
-            catch (Exception ignored) { }
+            catch (Exception error) { explained = MAILBOX_EXPLAINED.contains(error.getMessage()) ? error.getMessage() : null; }
             finally {
                 if (sendingVoice) synchronized (voiceSendLock) {
                     voiceBackendActive = false;
@@ -192,7 +195,7 @@ public final class MainActivity extends Activity {
                 finished.set(true);
             }
             final JSONObject value = result;
-            final String failure = errorCode;
+            final String failure = errorCode, explanation = explained;
             main.post(() -> {
                 if (delayedProgress[0] != null) main.removeCallbacks(delayedProgress[0]);
                 if (ownedProgress[0] != null) {
@@ -204,6 +207,7 @@ public final class MainActivity extends Activity {
                 if (value == null || !value.optBoolean("ok", false)) {
                     if (!quiet) {
                         if (acceptingInvite && failure != null) showInviteError(failure);
+                        else if (explanation != null) alert(tr("Não foi possível concluir"), tr(explanation));
                         else alert(tr("Não foi possível concluir"), acceptingInvite
                                 ? tr("Não foi possível aceitar o convite. Verifique se ele foi copiado por inteiro, se ainda é válido e se a conexão está disponível.")
                                 : tr("Verifique a conexão e tente novamente. Os detalhes não foram registrados no aplicativo."));
@@ -917,6 +921,10 @@ public final class MainActivity extends Activity {
         pageScroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF120E1A, BG, 0xFF0A1410}));
         messages = new LinearLayout(this); messages.setOrientation(LinearLayout.VERTICAL); messages.setPadding(dp(8), dp(8), dp(8), dp(8)); pageScroll.addView(messages);
         screen.addView(pageScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        // Files still arriving through the mailbox: real progress, outside the history.
+        mailboxIncoming = text("", 12, MUTED, false); mailboxIncoming.setBackgroundColor(BAR);
+        mailboxIncoming.setPadding(dp(14), dp(6), dp(14), dp(6)); mailboxIncoming.setVisibility(View.GONE);
+        screen.addView(mailboxIncoming, new LinearLayout.LayoutParams(-1, -2));
         replyPreview = new LinearLayout(this); replyPreview.setOrientation(LinearLayout.HORIZONTAL); replyPreview.setGravity(Gravity.CENTER_VERTICAL);
         replyPreview.setBackgroundColor(BAR); replyPreview.setPadding(dp(12), dp(8), dp(4), 0);
         View replyAccent = new View(this); replyAccent.setBackground(shape(GREEN, dp(2)));
@@ -1505,8 +1513,14 @@ public final class MainActivity extends Activity {
             final String relation=conversation;
             JSONObject retry=args("relation",relation);
             try { retry.put("id",id); } catch(org.json.JSONException invalid) { return; }
-            popup(card,new String[]{tr("Copiar"),tr("Responder"),tr("Reenviar")},new Runnable[]{() -> copyMessage(item),() -> selectReply(item),
-                () -> call("retry_mailbox",retry,result -> refreshConversation(),false)},Integer.MAX_VALUE,false);
+            Runnable resend = () -> call("retry_mailbox",retry,result -> refreshConversation(),false);
+            if (textMessage) popup(card,new String[]{tr("Copiar"),tr("Responder"),tr("Reenviar")},new Runnable[]{() -> copyMessage(item),() -> selectReply(item),resend},Integer.MAX_VALUE,false);
+            else {
+                String name = safeName(item.optString("name", tr("arquivo"))), mime = safeMime(item.optString("mime", "application/octet-stream"));
+                boolean pending = "queued".equals(item.optString("delivery"));
+                popup(card,new String[]{tr("Responder"),tr("Reenviar"),tr("Salvar arquivo"),pending ? tr("Cancelar envio") : tr("Excluir arquivo")},
+                    new Runnable[]{() -> selectReply(item),resend,() -> saveAttachment(id,name,mime),() -> deleteAttachment(id,pending)},3,false);
+            }
             return;
         }
         if (!textMessage) {
@@ -1640,6 +1654,7 @@ public final class MainActivity extends Activity {
         verificationHint.setText(verificationExplanation(state));
         final ScrollView scroll = pageScroll;
         JSONArray list = value.optJSONArray("messages");
+        showIncomingFiles(value.optJSONArray("mailbox_incoming"));
         boolean shouldScroll = scrollToLatest;
         scrollToLatest = false;
         java.util.Set<String> nextMessageIds = new java.util.HashSet<>();
@@ -1768,7 +1783,7 @@ public final class MainActivity extends Activity {
                         String deliveryState = item.optString("delivery", "waiting");
                         String phase = deliveryPhases == null ? "" : deliveryPhases.optString(item.optString("id", ""), "");
                         String status = "queued".equals(deliveryState) ? queuedDeliveryState(phase) : displayState(deliveryState);
-                        if ("expired".equals(item.optString("mailbox_issue"))) status=tr("Prazo de entrega expirado");
+                        if ("expired".equals(item.optString("mailbox_issue"))) status=tr("Prazo de entrega expirado") + " · " + tr("toque e segure para reenviar");
                         if ("rejected".equals(item.optString("mailbox_issue"))) status=tr("Relay recusou a mensagem");
                         String accessibleStatus = status;
                         if ("delivered".equals(deliveryState) || "displayed".equals(deliveryState)) {
@@ -1776,7 +1791,11 @@ public final class MainActivity extends Activity {
                             status = read ? "✓✓" : "✓";
                             accessibleStatus = tr(read ? "Visualizada" : "Entregue");
                         }
-                        if (attachment && "queued".equals(deliveryState)) {
+                        if (attachment && item.has("mailbox_id") && "queued".equals(deliveryState) && item.optString("mailbox_issue").isEmpty()) {
+                            status = String.format(java.util.Locale.getDefault(), tr("Enviando ao relay: %1$d de %2$d partes"),
+                                item.optInt("mailbox_stored", 0), item.optInt("mailbox_parts", 0));
+                            accessibleStatus = status;
+                        } else if (attachment && "queued".equals(deliveryState)) {
                             JSONArray parts = item.optJSONArray("part_ids");
                             int confirmedParts = item.optInt("next_part", -1);
                             status = queuedDeliveryState(phase);
@@ -1784,6 +1803,8 @@ public final class MainActivity extends Activity {
                                 status += " · " + String.format(java.util.Locale.getDefault(), tr("%1$d de %2$d partes confirmadas"), confirmedParts, parts.length());
                             accessibleStatus = status;
                         }
+                        if ("live_only".equals(item.optString("mailbox_limitation")) && !"delivered".equals(deliveryState) && !"displayed".equals(deliveryState))
+                            status += " · " + tr("O contato ainda não recebe arquivos pela caixa postal: entrega só com os dois aparelhos online");
                         detail += (detail.isEmpty() ? "" : " · ") + status;
                         accessibleDetail += (accessibleDetail.isEmpty() ? "" : " · ") + accessibleStatus;
                     }
@@ -1806,6 +1827,22 @@ public final class MainActivity extends Activity {
         }
         scheduleVisibleReadReceipts();
         scheduleVisibleWaveforms();
+    }
+    private TextView mailboxIncoming;
+    private void showIncomingFiles(JSONArray incoming) {
+        if (mailboxIncoming == null) return;
+        StringBuilder lines = new StringBuilder();
+        if (incoming != null) for (int i = 0; i < incoming.length(); i++) {
+            JSONObject f = incoming.optJSONObject(i); if (f == null) continue;
+            String name = safeName(f.optString("name", tr("arquivo")));
+            String issue = f.optString("issue", "");
+            if (lines.length() > 0) lines.append('\n');
+            if ("corrupt".equals(issue)) lines.append(String.format(java.util.Locale.getDefault(), tr("%1$s chegou danificado e foi descartado. Peça ao contato para reenviar."), name));
+            else if ("expired".equals(issue)) lines.append(String.format(java.util.Locale.getDefault(), tr("%1$s venceu antes de chegar por completo. Peça ao contato para reenviar."), name));
+            else lines.append(String.format(java.util.Locale.getDefault(), tr("Recebendo %1$s: %2$d de %3$d partes"), name, f.optInt("have"), f.optInt("parts")));
+        }
+        mailboxIncoming.setText(lines.toString());
+        mailboxIncoming.setVisibility(lines.length() == 0 ? View.GONE : View.VISIBLE);
     }
     private void addChip(LinearLayout chips, Button chip) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.setMargins(0, dp(3), 0, dp(3));

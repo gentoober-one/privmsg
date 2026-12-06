@@ -9,6 +9,15 @@ final class MainTranslations {
         switch (text) {
             case "O convite e os arquivos usam relay.nostr.net. Os textos e recibos ficam temporariamente no relay de caixa postal que você configurou. Ambos podem observar horários e volume de tráfego.": return "The invitation and files use relay.nostr.net. Text and receipts are temporarily stored on your configured mailbox relay. Both relays can observe traffic times and volume.";
             case "Reenviar": return "Resend";
+            case "toque e segure para reenviar": return "touch and hold to resend";
+            case "Caixa postal desativada": return "Mailbox is turned off";
+            case "Fila cheia": return "Queue is full";
+            case "Enviando ao relay: %1$d de %2$d partes": return "Sending to relay: %1$d of %2$d parts";
+            case "Recebendo %1$s: %2$d de %3$d partes": return "Receiving %1$s: %2$d of %3$d parts";
+            case "%1$s chegou danificado e foi descartado. Peça ao contato para reenviar.": return "%1$s arrived damaged and was discarded. Ask your contact to resend it.";
+            case "%1$s venceu antes de chegar por completo. Peça ao contato para reenviar.": return "%1$s expired before it fully arrived. Ask your contact to resend it.";
+            case "O contato ainda não recebe arquivos pela caixa postal: entrega só com os dois aparelhos online": return "This contact cannot receive files through the mailbox yet: delivery only while both devices are online";
+            case "Arquivo acima de 8 MiB não cabe na caixa postal": return "Files over 8 MiB do not fit in the mailbox";
             case "Caixa postal Nostr para texto": return "Nostr text mailbox";
             case "Nostr · Caixa postal pausada": return "Nostr · Mailbox paused";
             case "Nostr · Caixa postal de texto": return "Nostr · Text mailbox";
