@@ -34,6 +34,7 @@ final class MailboxTransport {
     private final java.util.Map<String,java.util.List<String>> afterReceipt = new java.util.HashMap<>();
     // Bound decryption before EOSE so even a full inbox can publish its receipts
     // within the session deadline. Unprocessed wraps are retained by the relay.
+    static final int MAX_FRAMES_PER_SESSION = 48;
     private int acceptedFrames;
     private int deletes;
     private MailboxTransport(Process process, String peer, Queue queue) {
@@ -42,7 +43,8 @@ final class MailboxTransport {
         in = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
         out = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
     }
-    static void sync(Process process, String relay, String secret, String local, String peer, Queue queue) throws Exception {
+    /** Returns true when this session moved data, so the caller may run another bounded round. */
+    static boolean sync(Process process, String relay, String secret, String local, String peer, Queue queue) throws Exception {
         ScheduledFuture<?> deadline = TIMER.schedule(process::destroyForcibly, 55, TimeUnit.SECONDS);
         try {
             if (!validRelay(relay)) throw new IOException("Relay inválido");
@@ -63,6 +65,7 @@ final class MailboxTransport {
                 if(stored && wraps!=null) m.deleteWraps(wraps);
             }
             while(m.deletes>0) m.until("mbox_deleted",null);
+            return jobs.length()>0 || m.acceptedFrames>0;
         } finally {
             deadline.cancel(false);
             process.destroyForcibly();
@@ -85,11 +88,11 @@ final class MailboxTransport {
             if(line==null || line.length()>75000 || !queue.enabled()) throw new IOException("Caixa postal indisponível");
             JSONObject event=new JSONObject(line);
             String op=event.optString("op");
-            if ("mbox_frame".equals(op) && acceptedFrames<8 && peer.equals(event.optString("author"))) {
+            if ("mbox_frame".equals(op) && acceptedFrames<MAX_FRAMES_PER_SESSION && peer.equals(event.optString("author"))) {
                 String wrap=event.optString("wrap"), logical=event.optString("id");
                 if(!wrap.matches("[0-9a-f]{64}") || !logical.matches("[0-9a-f]{32}")) continue;
                 byte[] cipher=java.util.Base64.getDecoder().decode(event.getString("data"));
-                if(cipher.length>0 && cipher.length<=49152) {
+                if(cipher.length>0 && cipher.length<=28672) {
                     String receipt=queue.receive(logical,cipher);
                     if(receipt!=null) acceptedFrames++;
                     if("".equals(receipt)) deleteWraps(java.util.Collections.singletonList(wrap));

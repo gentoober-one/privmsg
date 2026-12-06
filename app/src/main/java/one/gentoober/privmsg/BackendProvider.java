@@ -23,7 +23,7 @@ public final class BackendProvider {
             try { backend = resolve(application); }
             catch (Exception unavailable) { throw new IllegalStateException("Estado privado indisponível"); }
             org.json.JSONObject result=backend.call(action, args);
-            if(application instanceof MailboxWake && ("send_message".equals(action) || "retry_mailbox".equals(action) || "mark_read".equals(action))) {
+            if(application instanceof MailboxWake && ("send_message".equals(action) || "send_attachment".equals(action) || "send_voice".equals(action) || "retry_mailbox".equals(action) || "mark_read".equals(action))) {
                 // A scheduling failure cannot undo a durable local write. Periodic work catches up.
                 try { ((MailboxWake)application).wakeMailbox(); } catch(RuntimeException unavailable) { }
             }

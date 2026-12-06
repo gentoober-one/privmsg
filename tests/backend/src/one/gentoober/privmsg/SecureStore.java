@@ -11,7 +11,15 @@ public final class SecureStore {
     private static final ConcurrentHashMap<String,javax.crypto.SecretKey> keys = new ConcurrentHashMap<>();
     AttachmentStore attachmentStore(Context c) throws Exception {
         javax.crypto.SecretKey key=keys.get(path);
-        if(key==null) { javax.crypto.KeyGenerator g=javax.crypto.KeyGenerator.getInstance("AES"); g.init(256); key=g.generateKey(); javax.crypto.SecretKey existing=keys.putIfAbsent(path,key); if(existing!=null) key=existing; }
+        if(key==null) {
+            // Like the Android Keystore, the key must survive a process restart
+            // (fresh JVM per phase). Test-only plaintext key file in the profile.
+            java.io.File saved=new java.io.File(c.getFilesDir(),"test-attachment.key");
+            if(saved.exists()) key=new javax.crypto.spec.SecretKeySpec(java.nio.file.Files.readAllBytes(saved.toPath()),"AES");
+            else { javax.crypto.KeyGenerator g=javax.crypto.KeyGenerator.getInstance("AES"); g.init(256); key=g.generateKey();
+                saved.getParentFile().mkdirs(); java.nio.file.Files.write(saved.toPath(),key.getEncoded()); }
+            javax.crypto.SecretKey existing=keys.putIfAbsent(path,key); if(existing!=null) key=existing;
+        }
         return new AttachmentStore(new java.io.File(c.getFilesDir(),"attachments"),key);
     }
     static volatile String failPath;

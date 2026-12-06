@@ -25,7 +25,7 @@ final class AttachmentStore {
         this.root = root; this.key = key; this.legacyKey = legacyKey;
     }
     private static void validate(String relation, String message, int part) throws IOException {
-        if (relation == null || !relation.matches("[a-f0-9]{64}") || message == null || !message.matches("[a-f0-9]{64}") || part < 0 || part >= 200)
+        if (relation == null || !relation.matches("[a-f0-9]{64}") || message == null || !message.matches("[a-f0-9]{64}") || part < 0 || part >= 1024)
             throw new IOException("Identificador inválido");
     }
     private File path(String relation, String message, int part) throws IOException {

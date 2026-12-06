@@ -270,11 +270,13 @@ public final class OpenPgp {
         }
         if (signatures != 1 || (encrypted && !decrypted)) throw new AuthenticationFailure();
     }
+    /** Types that legitimately carry binary data and may exceed the 16 KiB text bound. */
+    private static boolean largeType(String type) { return "attachment_part".equals(type) || "mailbox_file_part".equals(type); }
     public byte[] seal(JSONObject payload, String sender, String recipient) throws IOException {
         int version=payload == null ? 0 : payload.optInt("v",0);
         validate(payload, sender, recipient, payload == null ? null : payload.optString("conversation", null), payload == null ? null : new HashSet<>(Arrays.asList(payload.optString("type", ""))),version);
         byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
-        if (data.length > MAX_MESSAGE || (!"attachment_part".equals(payload.optString("type")) && data.length > 16384)) throw failure();
+        if (data.length > MAX_MESSAGE || (!largeType(payload.optString("type")) && data.length > 16384)) throw failure();
         usable(sender); usable(recipient);
         return runSensitive(data, MAX_CIPHER, "--trust-model", "always", "--local-user", sender, "--recipient", recipient, "--sign", "--encrypt").stdout;
     }
@@ -374,7 +376,7 @@ public final class OpenPgp {
             String raw = decodeUtf8(r.stdout);
             validateJson(raw);
             JSONObject payload = new JSONObject(raw);
-            if (!"attachment_part".equals(payload.optString("type")) && r.stdout.length > 16384) throw failure();
+            if (!largeType(payload.optString("type")) && r.stdout.length > 16384) throw failure();
             validate(payload, expectedSender, expectedRecipient, conversation, allowedTypes,expectedVersion);
             return payload;
         } catch (Exception invalid) { throw new AuthenticationFailure(); }
