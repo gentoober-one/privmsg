@@ -49,6 +49,8 @@ public final class BackendMailboxTest {
             String expected=phase.equals("mixed")?"nostr":"nostr_mailbox";
             check(expected.equals(chat(app,id).getString("transport")) && expected.equals(chat(b,id).getString("transport")),"negociação divergente");
             if(phase.equals("pair")) {
+                for(Object invalid:new Object[]{1.5,"2",0,-1,3,4294967298L})
+                    check(AndroidBackend.mailboxReceiptLevel(empty().put("level",invalid).put("revision",0))==0,"nível inválido aceito");
                 configure(app,"");
                 check("nostr_mailbox_paused".equals(chat(app,id).getString("transport")),"desativação invisível");
                 reject(() -> settingsApp.call("send_message",args(id).put("text","sintético")),"desativação permitiu fallback");

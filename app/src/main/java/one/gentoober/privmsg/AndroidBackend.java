@@ -842,6 +842,14 @@ public final class AndroidBackend implements PrivmsgBackend {
             .put("cipher",b64(g.seal(body,c.getString("local_fpr"),c.getString("peer_fpr")))));
         return id;
     }
+    // Revision zero is the original text. Mailbox v1 does not carry edits.
+    static int mailboxReceiptLevel(JSONObject body) {
+        Object level=body.opt("level"), revision=body.opt("revision");
+        if(!(level instanceof Integer || level instanceof Long) || !(revision instanceof Integer || revision instanceof Long)
+                || ((Number)revision).longValue()!=0) return 0;
+        long value=((Number)level).longValue();
+        return (value==1 || value==2) ? (int)value : 0;
+    }
     private String receiveMailbox(String relation,String logical,byte[] cipher) throws Exception {
         OpenPgp g=pgp(relation);
         JSONObject c=contact(relation);
@@ -856,10 +864,8 @@ public final class AndroidBackend implements PrivmsgBackend {
         if(!logical.equals(full.substring(0,32))) return null;
         JSONArray history=c.getJSONArray("messages");
         if("mailbox_receipt".equals(body.getString("type"))) {
-            int level=body.optInt("level"); String target=body.optString("reference");
-            if(!(body.opt("level") instanceof Number) || (level!=1 && level!=2) ||
-                    !target.matches("[0-9a-f]{64}") || !target.substring(0,32).equals(body.optString("logical")) ||
-                    body.optLong("revision",-1)!=0) return null;
+            int level=mailboxReceiptLevel(body); String target=body.optString("reference");
+            if(level==0 || !target.matches("[0-9a-f]{64}") || !target.substring(0,32).equals(body.optString("logical"))) return null;
             JSONObject m=messageById(history,target);
             if(m!=null && "out".equals(m.optString("direction")) && m.has("mailbox_id") &&
                     m.getString("mailbox_id").equals(body.optString("logical"))) {
