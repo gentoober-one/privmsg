@@ -115,3 +115,19 @@ Para cada falha ou pendência, anotem: **caso**, versão em A e B, modo Tor/Nost
 - Áudios ficaram pendentes? Modo, sentido e partes confirmadas: ___________
 - As mensagens de texto chegaram na mesma relação? ____________________
 - Situação final: **PENDENTE DE TESTE FÍSICO**, até o preenchimento e a avaliação dos resultados por quem executou os ensaios.
+
+## Caixa postal Nostr de texto — NÃO EXECUTADO em dois Androids
+
+Use dois perfis descartáveis. Cada aparelho precisa de um túnel próprio em loopback para o mesmo relay de teste. Informe a porta local em Configurações nos dois aparelhos **antes** de criar uma relação Nostr. O túnel precisa voltar a funcionar após cada troca de rede. Para o teste de tela bloqueada, autorize as notificações do pacote de teste. Use textos sintéticos numerados. Registre horários e quantidades, sem copiar convites, identificadores, chaves ou conteúdo.
+
+| Passo | Resultado esperado | Observado / horários |
+|---|---|---|
+| A cria o convite Nostr, B aceita e ambos comparam as fingerprints por outro canal e confirmam. | A e B mostram “Nostr · Caixa postal de texto”. | ____ |
+| Coloque B em modo avião. A envia um texto e espera o relay confirmar. Encerre o processo de A. | Primeiro “Na fila”, depois “Aguardando destinatário”. Nenhum ✓. | ____ |
+| Religue a rede e o túnel de B sem abrir a conversa. Depois, reabra A. | B recebe uma única cópia. A recebe ✓, inclusive se esteve fechado durante a entrega. | ____ |
+| Deixe outro texto fora da área visível. Abra a conversa, depois role até ele. | ✓ persiste enquanto o texto está fora da tela. ✓✓ após a exibição. | ____ |
+| Durante novo envio, alterne B entre Wi-Fi e dados. Registre reconexão, retorno do túnel, entrega e exibição. | A fila retoma, a mensagem aparece uma única vez e os vistos não retrocedem. | ____ |
+| Com a tela de B bloqueada, envie outro texto. Confira a tela bloqueada e, depois, a área de notificações desbloqueada. | Pode haver atraso do Android. Nenhum dado da relação na tela bloqueada. Quando permitida, a notificação diz “Nova mensagem”. Só abrir e exibir o texto produz ✓✓. | ____ |
+| Interrompa o relay com uma mensagem pendente e depois restabeleça. Use “Reenviar” no mesmo balão. | O histórico conserva o texto. B vê uma cópia, mesmo após reinício dos apps. | ____ |
+| Desative o campo de caixa postal em um dos lados e reabra a conversa. Reponha o mesmo endereço. | A caixa postal pausa sem enviar texto pelo relay antigo. Com o endpoint restabelecido, a fila retoma. | ____ |
+| Repita com um lado sem capacidade, uma conversa Tor e um áudio sintético. | Relações antigas mantêm o transporte original. Áudio e anexos usam a entrega ao vivo, sem passar pela caixa postal. Confira uma única recepção e reprodução completa. | ____ |
