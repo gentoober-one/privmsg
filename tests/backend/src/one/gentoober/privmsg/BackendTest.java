@@ -20,11 +20,18 @@ public class BackendTest {
     }
     static JSONObject request(String id) throws Exception {return new JSONObject().put("relation",id);}
     static JSONObject conversation(AndroidBackend backend,String id) throws Exception {return backend.call("get_conversation",request(id));}
+    static void awaitComparison(PrivmsgBackend backend,String id) throws Exception {
+        waitFor(() -> "ready_to_compare".equals(backend.call("get_conversation",request(id)).optString("state")),"aceite ainda não está pronto para comparação");
+    }
     public static void main(String[] argv) throws Exception {
         Context ca=new Context(new File(argv[0],"a")), cb=new Context(new File(argv[0],"b"));
         AndroidBackend a=new AndroidBackend(ca), b=new AndroidBackend(cb);
         a.call("create_profile",new JSONObject()); b.call("create_profile",new JSONObject());
         String invitation=a.call("create_invite",new JSONObject().put("alias","B" )).getString("invite");
+        String invitedId=a.call("status",new JSONObject()).getJSONArray("contacts").getJSONObject(0).getString("id");
+        check("awaiting_acceptance".equals(conversation(a,invitedId).getString("state")),"convite sem aceite não identificado");
+        check("tor".equals(conversation(a,invitedId).optString("transport")) && "tor".equals(a.call("status",new JSONObject()).getJSONArray("contacts").getJSONObject(0).optString("transport")),"transporte Tor v1 não exposto à interface");
+        reject(() -> a.call("confirm_fingerprints",request(invitedId)),"confirmação aceita antes da identidade");
         check(InviteInput.looksComplete(invitation), "convite completo recusado pela interface");
         check(InviteInput.looksComplete(invitation.replaceFirst("=+$", "")), "convite sem padding externo recusado");
         JSONObject unpadded = new JSONObject(new String(java.util.Base64.getUrlDecoder().decode(invitation.substring(9)), java.nio.charset.StandardCharsets.UTF_8));
@@ -42,7 +49,10 @@ public class BackendTest {
         check(!InviteInput.looksComplete(invitation.substring(0, 552)), "convite truncado aceito pela interface");
         check(!InviteInput.looksComplete("privmsg1:"), "convite vazio aceito pela interface");
         String id=b.call("accept_invite",new JSONObject().put("alias","A").put("invite",withoutPadding)).getString("relation");
-        waitFor(() -> !conversation(a,id).optString("peer_fingerprint").isEmpty(),"join não concluído");
+        waitFor(() -> "ready_to_compare".equals(conversation(a,id).optString("state")) &&
+            "ready_to_compare".equals(conversation(b,id).optString("state")),"identidades e recibo de aceite não disponíveis");
+        check(!conversation(a,id).optBoolean("peer_verified") && !conversation(b,id).optBoolean("peer_verified"),
+            "identidade recebida foi confundida com confirmação");
         TorBackend.barrier=new CountDownLatch(2);
         ExecutorService pool=Executors.newFixedThreadPool(2);
         Future<?> one=pool.submit(() -> {try {a.call("confirm_fingerprints",request(id));}catch(Exception e){throw new RuntimeException(e);}});
@@ -126,6 +136,7 @@ public class BackendTest {
         first.call("confirm_fingerprints",request(rel2));
         waitFor(() -> { conversation(first,rel2); return conversation(second,rel2).optBoolean("peer_verified"); },"confirmação inicial não recebida");
         check(!conversation(first,rel2).optBoolean("peer_verified"),"confirmação bilateral prematura");
+        awaitComparison(second,rel2);
         second.call("confirm_fingerprints",request(rel2));
         waitFor(() -> conversation(first,rel2).optBoolean("peer_verified") && conversation(second,rel2).optBoolean("peer_verified"),"confirmação sequencial não concluída");
         // A new outgoing message arriving during an in-flight send must cause

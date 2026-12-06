@@ -62,6 +62,7 @@ public final class BackendMultiContactTest {
         String abOnion=onion(ca,ab), acOnion=onion(ca,ac);
         Set<String> onions=new HashSet<>(); onions.add(abOnion); onions.add(acOnion); onions.add(onion(cb,ab)); onions.add(onion(cc,ac));
         check(!onions.contains(null) && onions.size()==4,"onions compartilhados entre perfis/relações");
+        BackendTest.awaitComparison(b,ab); BackendTest.awaitComparison(c,ac);
         a.call("confirm_fingerprints",relation(ab)); b.call("confirm_fingerprints",relation(ab));
         a.call("confirm_fingerprints",relation(ac)); c.call("confirm_fingerprints",relation(ac));
         waitFor(() -> chat(a,ab).optBoolean("peer_verified") && chat(b,ab).optBoolean("peer_verified") &&

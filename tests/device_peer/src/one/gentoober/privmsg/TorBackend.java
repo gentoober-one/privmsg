@@ -81,6 +81,9 @@ public class TorBackend {
     private void handle(Socket s) { try(Socket socket=s){socket.setSoTimeout(20000);DataInputStream in=new DataInputStream(socket.getInputStream());int n=in.readInt();if(n<1||n>1024*1024)throw new IOException();byte[] body=new byte[n];in.readFully(body);byte[] reply=receiver.receive(body);DataOutputStream out=new DataOutputStream(socket.getOutputStream());out.writeInt(reply.length);out.write(reply);out.flush();}catch(Exception ignored){} }
     public String getOnion() throws java.io.IOException { if (onion == null) throw new java.io.IOException("offline"); return onion; }
     public byte[] send(String host,byte[] payload) throws Exception {
+        return send(host,payload,null);
+    }
+    public byte[] send(String host,byte[] payload,Runnable submitted) throws Exception {
         if(!host.matches("[a-z2-7]{55}d\\.onion")||payload.length==0||payload.length>1024*1024)throw new IOException("invalid");
         if(localPublic!=null && !host.equals(authorizedPeer)) throw new IOException("auth unavailable");
         synchronized (gate) {
@@ -97,7 +100,7 @@ public class TorBackend {
             byte[] address=host.getBytes(StandardCharsets.US_ASCII);out.write(new byte[]{5,1,0,3,(byte)address.length});out.write(address);out.writeShort(80);out.flush();
             if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=0||in.readUnsignedByte()!=0)throw new IOException("onion unavailable");
             int atyp=in.readUnsignedByte();int n=atyp==1?4:atyp==4?16:atyp==3?in.readUnsignedByte():-1;if(n<0)throw new IOException("socks response");byte[] skip=new byte[n];in.readFully(skip);in.readUnsignedShort();
-            out.writeInt(payload.length);out.write(payload);out.flush();int len=in.readInt();if(len<1||len>1024*1024)throw new IOException("frame");byte[] answer=new byte[len];in.readFully(answer);
+            out.writeInt(payload.length);out.write(payload);out.flush();if(submitted!=null)submitted.run();int len=in.readInt();if(len<1||len>1024*1024)throw new IOException("frame");byte[] answer=new byte[len];in.readFully(answer);
             boolean target = false;
             if (dropPayload != null) {
                 try {

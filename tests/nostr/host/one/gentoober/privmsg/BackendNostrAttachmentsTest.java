@@ -58,7 +58,8 @@ public final class BackendNostrAttachmentsTest {
         a.call("create_profile",new JSONObject());b.call("create_profile",new JSONObject());
         String invite=a.call("create_invite_v3",new JSONObject().put("alias","B").put("relay","wss://relay.nostr.net")).getString("invite");
         String id=b.call("accept_invite_v3",new JSONObject().put("invite",invite)).getString("relation");
-        until(()->!chat(a,id).optString("peer_fingerprint").isEmpty(),"join indisponível");
+        until(()->"ready_to_compare".equals(chat(a,id).optString("state")) &&
+            "ready_to_compare".equals(chat(b,id).optString("state")),"identidades ou recibo de aceite indisponíveis");
         a.call("confirm_fingerprints",req(id));b.call("confirm_fingerprints",req(id));
         until(()->chat(a,id).optBoolean("peer_verified") && chat(b,id).optBoolean("peer_verified"),"verificação indisponível");
         until(()->contact(ca,id).optBoolean("peer_notified") && contact(cb,id).optBoolean("peer_notified"),"confirmação incompleta");

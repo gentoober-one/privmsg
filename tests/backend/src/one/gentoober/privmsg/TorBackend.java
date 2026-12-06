@@ -18,6 +18,9 @@ public class TorBackend {
     static volatile boolean stallNextSend;
     static volatile CountDownLatch stallEntered;
     static volatile CountDownLatch stallRelease;
+    static volatile boolean stallAfterSubmitted;
+    static volatile CountDownLatch submittedEntered;
+    static volatile CountDownLatch submittedRelease;
     static volatile CountDownLatch sentFrames;
     static volatile Context stallStartContext;
     static volatile CountDownLatch stallStartEntered;
@@ -66,6 +69,9 @@ public class TorBackend {
     }
     public static void closeContext(Context c) { for(TorBackend t:NETWORK.values()) if(t.context==c) t.close(); }
     public byte[] send(String host,byte[] payload) throws Exception {
+        return send(host,payload,null);
+    }
+    public byte[] send(String host,byte[] payload,Runnable submitted) throws Exception {
         if (networkSuspended) throw new Exception("offline");
         if (rejectLargePayloads && payload.length > 100000) {
             CountDownLatch rejected=largeRejected; if(rejected!=null) rejected.countDown();
@@ -78,6 +84,12 @@ public class TorBackend {
         }
         TorBackend dest=NETWORK.get(host);
         if(dest==null) throw new Exception("offline");
+        if(submitted!=null)submitted.run();
+        if (submitted!=null && stallAfterSubmitted) {
+            stallAfterSubmitted=false;
+            submittedEntered.countDown();
+            if (!submittedRelease.await(10,TimeUnit.SECONDS)) throw new Exception("submitted stall timeout");
+        }
         JSONObject packet=new JSONObject(new String(payload,java.nio.charset.StandardCharsets.UTF_8));
         ReplyOverride override=replyOverride;
         if (override != null) {

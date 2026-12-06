@@ -18,6 +18,7 @@ public final class BackendQueueFairnessTest {
         String invite=a.call("create_invite",new JSONObject().put("alias","B")).getString("invite");
         String id=b.call("accept_invite",new JSONObject().put("alias","A").put("invite",invite)).getString("relation");
         BackendTest.waitFor(() -> !BackendTest.conversation(a,id).optString("peer_fingerprint").isEmpty(),"join");
+        BackendTest.awaitComparison(b,id);
         a.call("confirm_fingerprints",BackendTest.request(id)); b.call("confirm_fingerprints",BackendTest.request(id));
         BackendTest.waitFor(() -> BackendTest.conversation(a,id).optBoolean("peer_verified") && BackendTest.conversation(b,id).optBoolean("peer_verified"),"confirmacao");
         byte[] big=new byte[600000], small=new byte[1000]; new java.security.SecureRandom().nextBytes(big); new java.security.SecureRandom().nextBytes(small);

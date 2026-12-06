@@ -72,6 +72,7 @@ public final class BackendVoiceTest {
         String invite = sender.call("create_invite", new JSONObject().put("alias", "Receiver")).getString("invite");
         String relation = receiver.call("accept_invite", new JSONObject().put("alias", "Sender").put("invite", invite)).getString("relation");
         BackendTest.waitFor(() -> !BackendTest.conversation(sender, relation).optString("peer_fingerprint").isEmpty(), "join de voz");
+        BackendTest.awaitComparison(receiver,relation);
         sender.call("confirm_fingerprints", BackendTest.request(relation));
         receiver.call("confirm_fingerprints", BackendTest.request(relation));
         BackendTest.waitFor(() -> BackendTest.conversation(sender, relation).optBoolean("peer_verified")

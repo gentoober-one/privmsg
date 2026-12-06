@@ -56,7 +56,11 @@ public class BackendTorTest {
             a.call("create_profile",new JSONObject());b.call("create_profile",new JSONObject());
             String invite=a.call("create_invite",new JSONObject().put("alias","B")).getString("invite");
             String id=b.call("accept_invite",new JSONObject().put("alias","A").put("invite",invite)).getString("relation");
-            waitFor(() -> !chat(a,id).optString("peer_fingerprint").isEmpty(),"aceitação do convite");
+            // The creator can learn the peer key before the join receipt has
+            // reached the accepting side. Both sides must reach the real
+            // comparison-ready state before either comparison is confirmed.
+            waitFor(() -> "ready_to_compare".equals(chat(a,id).optString("state"))
+                && "ready_to_compare".equals(chat(b,id).optString("state")),"aceitação do convite e identidades prontas");
             a.call("confirm_fingerprints",req(id));b.call("confirm_fingerprints",req(id));
             waitFor(() -> chat(a,id).optBoolean("peer_verified")&&chat(b,id).optBoolean("peer_verified"),"confirmação bilateral");
             // Let any already-scheduled confirmation request finish before targeting the receipt.
@@ -74,9 +78,13 @@ public class BackendTorTest {
             System.out.println("Tor real: recriando o backend após parar o transporte (mesma JVM)");
             TorBackend.closeContext(cb);
             cancelRetiredTimer(b,id);
+            TorBackend.beginRestartTrace();
+            TorBackend.trace("reinício do destinatário solicitado");
             Context restoredContext=new Context(cb.getFilesDir());
             AndroidBackend restarted = new AndroidBackend(restoredContext);
             waitFor(() -> {chat(restarted,id); return "delivered".equals(chat(a,id).getJSONArray("messages").getJSONObject(0).optString("delivery"));},"reenvio após reinício");
+            TorBackend.trace("emissor validou o recibo autenticado e persistiu Entregue");
+            TorBackend.endRestartTrace();
             if(chat(restarted,id).getJSONArray("messages").length()!=1)throw new AssertionError("duplicata");
             restarted.call("send_message",req(id).put("text","resposta sintética"));
             waitFor(() -> "delivered".equals(chat(restarted,id).getJSONArray("messages").getJSONObject(1).optString("delivery")),"entrega na direção oposta");

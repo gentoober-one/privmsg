@@ -69,7 +69,7 @@ public final class ConversationUiProbe extends Instrumentation {
         list.put(new JSONObject().put("id",id('a')).put("direction","in").put("text","Original"));
         list.put(new JSONObject().put("id",id('b')).put("direction","out").put("text","Resposta").put("reply_to",id('a')).put("delivery","queued"));
         for(int i=0;i<30;i++) list.put(new JSONObject().put("direction","in").put("text","Mensagem sintética " + i));
-        return new JSONObject().put("alias","Primeiro").put("state","verified").put("local_verified",true).put("peer_verified",true).put("messages",list);
+        return new JSONObject().put("alias","Primeiro").put("transport","tor").put("state","verified").put("local_verified",true).put("peer_verified",true).put("messages",list);
     }
     @Override public void onStart() {
         Bundle result=new Bundle();
@@ -89,14 +89,14 @@ public final class ConversationUiProbe extends Instrumentation {
                 check(box.getChildCount()==32,"initial message count");
                 check(contains(box,"↳ Primeiro: Original"),"initial reply summary");
                 check(((Button)field("sendButton")).isEnabled(),"send should be enabled");
-                check("Contato verificado".contentEquals(((TextView)field("stateLabel")).getText()),"verified contact state missing");
-                check(contains(box,"Aguardando conexão"),"queued delivery state missing");
+                check("Tor · Contato verificado".contentEquals(((TextView)field("stateLabel")).getText()),"verified contact state missing");
+                check(contains(box,"Na fila"),"queued delivery state missing");
                 row.set(box.getChildAt(0));
             });
             JSONObject awaitingJoin=new JSONObject(value.toString()).put("state","awaiting_join");
             ui(() -> {
                 invoke("updateConversation",JSONObject.class,awaitingJoin);
-                check("Aguardando confirmação do convite. Verifique se os dois aparelhos estão conectados ao Tor.".contentEquals(((TextView)field("stateLabel")).getText()),"pending invitation receipt state missing");
+                check("Tor · Aguardando confirmação do convite".contentEquals(((TextView)field("stateLabel")).getText()),"pending invitation receipt state missing");
                 check(!((Button)field("sendButton")).isEnabled(),"send enabled before invitation receipt");
                 check(!((Button)field("attachButton")).isEnabled(),"attachment enabled before invitation receipt");
                 awaitingJoin.put("local_verified",false);
@@ -110,7 +110,7 @@ public final class ConversationUiProbe extends Instrumentation {
                     check(!((Button)field("sendButton")).isEnabled(), "send enabled in " + unavailable);
                     check(!((Button)field("attachButton")).isEnabled(), "attachment enabled in " + unavailable);
                     check(!((Button)field("verifyButton")).isEnabled(), "verification enabled in " + unavailable);
-                    if ("invite_used".equals(unavailable)) check("Este convite já foi utilizado. Encerre esta conversa e peça um novo convite.".contentEquals(((TextView)field("stateLabel")).getText()), "used invite explanation missing");
+                    if ("invite_used".equals(unavailable)) check("Tor · Este convite já foi utilizado. Encerre esta conversa e peça um novo convite.".contentEquals(((TextView)field("stateLabel")).getText()), "used invite explanation missing");
                 });
             }
             waitForIdleSync();
@@ -126,21 +126,33 @@ public final class ConversationUiProbe extends Instrumentation {
                 check(dismissed, "used invite popup missing");
             });
             JSONObject identical=new JSONObject(value.toString());
-            identical.put("state","pending").put("local_verified",false);
+            identical.put("state","awaiting_identity").put("local_verified",false)
+                .put("local_fingerprint",id('A')).put("peer_fingerprint","");
+            ui(() -> {
+                invoke("updateConversation",JSONObject.class,identical);
+                check(!((Button)field("verifyButton")).isEnabled(),"verification enabled without peer identity");
+                check("Aguardando as identidades para comparar as fingerprints.".contentEquals(((TextView)field("verificationHint")).getText()),"missing identity explanation absent");
+            });
+            identical.put("state","ready_to_compare").put("peer_fingerprint",id('B'));
             ui(() -> {
                 invoke("updateConversation",JSONObject.class,identical);
                 check(((LinearLayout)field("messages")).getChildAt(0)==row.get(),"unchanged rows rebuilt");
                 check(!((Button)field("sendButton")).isEnabled(),"controls not updated without rebuild");
                 check(((Button)field("verifyButton")).isEnabled(),"verification did not become available after invitation receipt");
-                check("Pendente de verificação".equals(((TextView)field("stateLabel")).getText().toString()),"state label stale");
+                check("Tor · Pronto para comparar fingerprints".equals(((TextView)field("stateLabel")).getText().toString()),"state label stale");
             });
+            JSONObject changingPhase=new JSONObject(value.toString());
+            changingPhase.put("delivery_phases",new JSONObject().put(id('b'),"sending"));
+            ui(() -> { invoke("updateConversation",JSONObject.class,changingPhase);check(contains((View)field("messages"),"Enviando"),"sending phase not rendered"); });
+            changingPhase.getJSONObject("delivery_phases").put(id('b'),"awaiting_ack");
+            ui(() -> { invoke("updateConversation",JSONObject.class,changingPhase);check(contains((View)field("messages"),"Aguardando confirmação de entrega"),"missing receipt phase not rendered"); });
             JSONObject changed=new JSONObject(value.toString());
             changed.getJSONArray("messages").getJSONObject(1).put("delivery","delivered");
             ui(() -> {
                 invoke("updateConversation",JSONObject.class,changed);
                 LinearLayout box=(LinearLayout)field("messages");
                 check(box.getChildAt(0)!=row.get() && described(box,"Entregue"),"delivery update not rendered accessibly");
-                check(!contains(activity.getWindow().getDecorView(),"Aguardando conexão"),"obsolete connection subtitle visible after delivery");
+                check(!contains(activity.getWindow().getDecorView(),"Aguardando confirmação de entrega"),"obsolete delivery subtitle visible after delivery");
                 check(((Button)field("sendButton")).isEnabled() && ((Button)field("attachButton")).isEnabled(),"verified contact controls were not restored");
                 row.set(box.getChildAt(0));
             });

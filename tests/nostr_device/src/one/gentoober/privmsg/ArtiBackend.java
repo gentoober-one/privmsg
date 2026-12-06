@@ -17,6 +17,7 @@ public final class ArtiBackend implements AutoCloseable {
     public void start() throws IOException { throw new IOException("Tor indisponível"); }
     public String getOnion() throws IOException { throw new IOException("Tor indisponível"); }
     public byte[] send(String peer,byte[] packet) throws IOException { throw new IOException("Tor indisponível"); }
+    public byte[] send(String peer,byte[] packet,Runnable submitted) throws IOException { throw new IOException("Tor indisponível"); }
     public void setPeerAuth(String peer,String key) throws IOException { throw new IOException("Tor indisponível"); }
     public static void deleteRelation(Context context,String id) { }
     @Override public void close() { }

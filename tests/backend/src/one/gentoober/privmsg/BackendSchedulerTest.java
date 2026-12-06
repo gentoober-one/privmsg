@@ -47,6 +47,7 @@ public final class BackendSchedulerTest {
         String invitation=a.call("create_invite",new JSONObject().put("alias","B")).getString("invite");
         String id=b.call("accept_invite",new JSONObject().put("alias","A").put("invite",invitation)).getString("relation");
         BackendTest.waitFor(() -> contact(a,id).has("peer_fpr"),"join não concluído sem polling");
+        BackendTest.waitFor(() -> !contact(b,id).has("accept_token") && !contact(b,id).has("pending_join"),"aceite sem polling não concluído");
         a.call("confirm_fingerprints",BackendTest.request(id)); b.call("confirm_fingerprints",BackendTest.request(id));
         BackendTest.waitFor(() -> contact(a,id).optBoolean("peer_verified") && contact(b,id).optBoolean("peer_verified"),"confirmação sem polling");
         TorBackend.networkSuspended=true;

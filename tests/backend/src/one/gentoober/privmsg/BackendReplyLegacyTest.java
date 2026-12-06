@@ -17,6 +17,7 @@ public final class BackendReplyLegacyTest {
         String invite=old.call("create_invite",new JSONObject().put("alias","Novo")).getString("invite");
         String relation=current.call("accept_invite",new JSONObject().put("alias","Antigo").put("invite",invite)).getString("relation");
         BackendTest.waitFor(() -> !chat(old,relation).optString("peer_fingerprint").isEmpty(),"convite não entregue");
+        BackendTest.awaitComparison(current,relation);
         old.call("confirm_fingerprints",req(relation)); current.call("confirm_fingerprints",req(relation));
         BackendTest.waitFor(() -> chat(old,relation).optBoolean("peer_verified") && chat(current,relation).optBoolean("peer_verified"),"confirmação não concluída");
         old.call("send_message",req(relation).put("text","mensagem da versão anterior"));

@@ -31,6 +31,28 @@ public final class ArtiBackendTest {
   }
   System.out.println("PASS: encerramento interrompe envio em trânsito");
  }
+ static void submittedAfterFrame()throws Exception {
+  try(ServerSocket server=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){
+   CountDownLatch beforeConnect=new CountDownLatch(1), allowConnect=new CountDownLatch(1), frameRead=new CountDownLatch(1), allowReply=new CountDownLatch(1), submitted=new CountDownLatch(1);
+   ExecutorService executor=Executors.newFixedThreadPool(2);
+   Future<?> peer=executor.submit(()->{try(Socket s=server.accept()){
+    DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
+    byte[] hello=new byte[3];in.readFully(hello);out.write(new byte[]{5,2});out.flush();
+    check(in.readUnsignedByte()==1,"versão de autenticação");byte[] user=new byte[in.readUnsignedByte()];in.readFully(user);byte[] pass=new byte[in.readUnsignedByte()];in.readFully(pass);out.write(new byte[]{1,0});out.flush();
+    byte[] header=new byte[4];in.readFully(header);int nameLength=in.readUnsignedByte();byte[] name=new byte[nameLength];in.readFully(name);in.readUnsignedShort();
+    beforeConnect.countDown();check(allowConnect.await(5,TimeUnit.SECONDS),"conexão não liberada");out.write(new byte[]{5,0,0,1,127,0,0,1,0,80});out.flush();
+    byte[] frame=new byte[in.readInt()];in.readFully(frame);check(Arrays.equals(frame,new byte[]{1,2,3}),"quadro divergente");frameRead.countDown();
+    check(allowReply.await(5,TimeUnit.SECONDS),"resposta não liberada");out.writeInt(1);out.writeByte(9);out.flush();
+   }catch(Exception e){throw new RuntimeException(e);}});
+   Future<byte[]> result=executor.submit(()->ArtiBackend.sendToSocks("d573yaiy5tu4qm777cyzcui7gf5jaa5jspe5lk3dbd5pv5lyxcvgy4yd.onion",new byte[]{1,2,3},server.getLocalPort(),A,null,submitted::countDown));
+   try {
+    check(beforeConnect.await(5,TimeUnit.SECONDS),"SOCKS não conectado");check(submitted.getCount()==1,"callback ocorreu antes do envio");allowConnect.countDown();
+    check(frameRead.await(5,TimeUnit.SECONDS) && submitted.await(5,TimeUnit.SECONDS),"quadro ou callback ausente");check(!result.isDone(),"retorno ocorreu antes do recibo");allowReply.countDown();
+    check(Arrays.equals(result.get(5,TimeUnit.SECONDS),new byte[]{9}),"resposta divergente");peer.get(5,TimeUnit.SECONDS);
+   } finally { allowConnect.countDown();allowReply.countDown();executor.shutdownNow(); }
+  }
+  System.out.println("PASS: callback Tor somente após quadro enviado e antes da resposta");
+ }
  static File fixture(Context c,File root,String id)throws Exception {
   File target=c.getDir("onion-"+id,0), data=new File(root,"tor-"+id);data.mkdirs();
   Files.setPosixFilePermissions(target.toPath(),java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));Files.setPosixFilePermissions(data.toPath(),java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
@@ -42,7 +64,7 @@ public final class ArtiBackendTest {
  }
  @SuppressWarnings("unchecked") static Set<String> unusable()throws Exception{java.lang.reflect.Field f=ArtiBackend.class.getDeclaredField("UNUSABLE");f.setAccessible(true);return (Set<String>)f.get(null);}
  public static void main(String[] args)throws Exception {
-  File root=new File(args[0]);Context c=new Context(new File(root,"context"),args[1]);downgrade();cancelInFlight(c);
+  File root=new File(args[0]);Context c=new Context(new File(root,"context"),args[1]);downgrade();cancelInFlight(c);submittedAfterFrame();
   check(ArtiBackend.anyActiveFailure(new HashSet<String>(Arrays.asList(A)),Arrays.asList(A,B)),"falha em relação anterior ignorada");
   check(ArtiBackend.anyActiveFailure(new HashSet<String>(Arrays.asList(B)),Arrays.asList(A,B)),"falha na nova relação ignorada");
   check(!ArtiBackend.anyActiveFailure(new HashSet<String>(Arrays.asList(X)),Arrays.asList(A,B)),"falha em relação encerrada afetou ativas");

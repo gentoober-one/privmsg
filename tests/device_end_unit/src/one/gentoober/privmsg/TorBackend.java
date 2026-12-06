@@ -38,6 +38,9 @@ public class TorBackend {
     }
     public static void closeContext(Context c) { for(TorBackend t:NETWORK.values()) if(t.context==c) t.close(); }
     public byte[] send(String host,byte[] payload) throws Exception {
+        return send(host,payload,null);
+    }
+    public byte[] send(String host,byte[] payload,Runnable submitted) throws Exception {
         if (networkSuspended) throw new Exception("offline");
         if (stallNextSend) {
             stallNextSend = false;
@@ -46,6 +49,7 @@ public class TorBackend {
         }
         TorBackend dest=NETWORK.get(host);
         if(dest==null) throw new Exception("offline");
+        if(submitted!=null)submitted.run();
         JSONObject packet=new JSONObject(new String(payload,java.nio.charset.StandardCharsets.UTF_8));
         CountDownLatch gate=barrier;
         if(gate!=null && "message".equals(packet.optString("kind"))) {

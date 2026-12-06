@@ -25,6 +25,7 @@ public final class BackendStartConcurrencyTest {
         String invite=backend.call("create_invite", new JSONObject().put("alias", "existing")).getString("invite");
         String id=peer.call("accept_invite",new JSONObject().put("alias","peer").put("invite",invite)).getString("relation");
         BackendMultiContactTest.waitFor(() -> !BackendMultiContactTest.chat(backend,id).optString("peer_fingerprint").isEmpty(),"join missing");
+        BackendTest.awaitComparison(peer,id);
         backend.call("confirm_fingerprints", BackendMultiContactTest.relation(id));
         peer.call("confirm_fingerprints", BackendMultiContactTest.relation(id));
         BackendMultiContactTest.waitFor(() -> BackendMultiContactTest.chat(backend,id).optBoolean("peer_verified") && BackendMultiContactTest.chat(peer,id).optBoolean("peer_verified"),"verification missing");

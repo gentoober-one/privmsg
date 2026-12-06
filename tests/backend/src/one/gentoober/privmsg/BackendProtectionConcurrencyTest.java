@@ -31,6 +31,7 @@ public final class BackendProtectionConcurrencyTest {
         String invitation=a.call("create_invite",new JSONObject().put("alias","peer")).getString("invite");
         String id=b.call("accept_invite",new JSONObject().put("alias","peer").put("invite",invitation)).getString("relation");
         BackendMultiContactTest.waitFor(() -> !BackendMultiContactTest.chat(a,id).optString("peer_fingerprint").isEmpty(),"join missing");
+        BackendTest.awaitComparison(b,id);
         a.call("confirm_fingerprints",BackendMultiContactTest.relation(id));b.call("confirm_fingerprints",BackendMultiContactTest.relation(id));
         BackendMultiContactTest.waitFor(() -> BackendMultiContactTest.chat(a,id).optBoolean("peer_verified") && BackendMultiContactTest.chat(b,id).optBoolean("peer_verified"),"verification missing");
         TorBackend.networkSuspended=true;

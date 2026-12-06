@@ -117,9 +117,9 @@ public final class MessageProgressUiProbe extends Instrumentation {
             JSONObject file=new JSONObject().put("id",id('a')).put("direction","out").put("type","attachment").put("name","audio.wav").put("mime","audio/wav")
                 .put("size",384044).put("delivery","queued").put("part_ids",new JSONArray().put(id('d')).put(id('e'))).put("next_part",0);
             attachment.getJSONArray("messages").put(file);
-            ui(() -> { invoke("updateConversation",JSONObject.class,attachment);check(contains((View)field("messages"),"Pendente · 0 de 2 partes confirmadas"),"zero-part progress missing"); });
+            ui(() -> { invoke("updateConversation",JSONObject.class,attachment);check(contains((View)field("messages"),"Na fila · 0 de 2 partes confirmadas"),"zero-part progress missing"); });
             file.put("next_part",1);
-            ui(() -> { invoke("updateConversation",JSONObject.class,attachment);check(contains((View)field("messages"),"Pendente · 1 de 2 partes confirmadas"),"one-part progress missing"); });
+            ui(() -> { invoke("updateConversation",JSONObject.class,attachment);check(contains((View)field("messages"),"Na fila · 1 de 2 partes confirmadas"),"one-part progress missing"); });
             file.put("delivery","delivered");
             ui(() -> { invoke("updateConversation",JSONObject.class,attachment);View rows=(View)field("messages");check(contains(rows,"✓") && described(rows,"Entregue"),"delivered status missing"); });
             configureSend(true);beginSend("Destruição precoce sintética");

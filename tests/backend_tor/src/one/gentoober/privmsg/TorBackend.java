@@ -18,6 +18,15 @@ public class TorBackend {
     static final CountDownLatch lost = new CountDownLatch(1);
     static final AtomicBoolean dropNext = new AtomicBoolean(false);
     static volatile java.util.function.BooleanSupplier dropCondition;
+    // Only elapsed times and generic transport stages are emitted. The trace
+    // never includes an onion, message ID, ciphertext, key, or content.
+    private static volatile long restartTraceStart;
+    static void beginRestartTrace() { restartTraceStart=System.nanoTime(); }
+    static void endRestartTrace() { restartTraceStart=0; }
+    static void trace(String stage) {
+        long start=restartTraceStart;
+        if(start!=0) System.out.println("Tor real: diagnóstico t=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start) + " ms: " + stage);
+    }
     private final Context context; private final String relation; private final Handler receiver;
     private volatile boolean closed; private ServerSocket server; private Process tor; private int socks; private String onion;
     private final java.util.Set<Socket> clients = ConcurrentHashMap.newKeySet();
@@ -39,10 +48,10 @@ public class TorBackend {
         Thread reader=new Thread(() -> {try(BufferedReader input=new BufferedReader(new InputStreamReader(tor.getInputStream(),StandardCharsets.UTF_8))){
             String line; boolean uploadReported=false;
             while((line=input.readLine())!=null){
-                if(line.contains("Bootstrapped 100%")) { System.out.println("Tor real: bootstrap do " + label() + " concluído"); boot.countDown(); }
+                if(line.contains("Bootstrapped 100%")) { System.out.println("Tor real: bootstrap do " + label() + " concluído"); if("destinatário".equals(label())) trace("bootstrap do destinatário concluído"); boot.countDown(); }
                 // Never emit raw Tor logs: they can contain addresses and IDs.
                 if(!uploadReported && (line.contains("Uploaded hidden service descriptor (status 200") || line.contains("Uploading hidden service descriptor: finished with status 200"))) {
-                    System.out.println("Tor real: publicação do serviço do " + label() + " confirmada"); uploadReported=true;
+                    System.out.println("Tor real: publicação do serviço do " + label() + " confirmada"); if("destinatário".equals(label())) trace("descritor do destinatário publicado; acessibilidade ainda não comprovada"); uploadReported=true;
                 }
             }
         }catch(IOException ignored){}});reader.setDaemon(true);reader.start();
@@ -64,18 +73,28 @@ public class TorBackend {
         if(!onion.matches("[a-z2-7]{55}d\\.onion")) throw new IOException("bad onion");
         }
     }
-    private void handle(Socket s) { try(Socket socket=s){socket.setSoTimeout(20000);DataInputStream in=new DataInputStream(socket.getInputStream());int n=in.readInt();if(n<1||n>262144)throw new IOException();byte[] body=new byte[n];in.readFully(body);byte[] reply=receiver.receive(body);DataOutputStream out=new DataOutputStream(socket.getOutputStream());out.writeInt(reply.length);out.write(reply);out.flush();}catch(Exception ignored){} }
+    private void handle(Socket s) { try(Socket socket=s){socket.setSoTimeout(20000);DataInputStream in=new DataInputStream(socket.getInputStream());int n=in.readInt();if(n<1||n>262144)throw new IOException();byte[] body=new byte[n];in.readFully(body);if("destinatário".equals(label()))trace("listener do destinatário recebeu quadro");byte[] reply=receiver.receive(body);if("destinatário".equals(label()))trace("destinatário processou quadro e preparou resposta cifrada");DataOutputStream out=new DataOutputStream(socket.getOutputStream());out.writeInt(reply.length);out.write(reply);out.flush();}catch(Exception ignored){} }
     public String getOnion() throws java.io.IOException { if (closed || tor==null || !tor.isAlive() || onion == null) throw new java.io.IOException("offline"); return onion; }
     public byte[] send(String host,byte[] payload) throws Exception {
+        return send(host,payload,null);
+    }
+    public byte[] send(String host,byte[] payload,Runnable submitted) throws Exception {
         if(!host.matches("[a-z2-7]{55}d\\.onion")||payload.length==0||payload.length>262144)throw new IOException("invalid");
+        if("emissor".equals(label())) trace("emissor iniciou tentativa da fila");
+        String phase="conexão local com proxy";
         try(Socket socket=new Socket()) {
             socket.connect(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127,0,0,1}),socks),20000);socket.setSoTimeout(20000);
             DataInputStream in=new DataInputStream(socket.getInputStream());DataOutputStream out=new DataOutputStream(socket.getOutputStream());
+            phase="negociação SOCKS";
             out.write(new byte[]{5,1,0});out.flush();if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=0)throw new IOException("socks greeting");
             byte[] address=host.getBytes(StandardCharsets.US_ASCII);out.write(new byte[]{5,1,0,3,(byte)address.length});out.write(address);out.writeShort(80);out.flush();
+            phase="estabelecimento do circuito onion";
             if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=0||in.readUnsignedByte()!=0)throw new IOException("onion unavailable");
             int atyp=in.readUnsignedByte();int n=atyp==1?4:atyp==4?16:atyp==3?in.readUnsignedByte():-1;if(n<0)throw new IOException("socks response");byte[] skip=new byte[n];in.readFully(skip);in.readUnsignedShort();
-            out.writeInt(payload.length);out.write(payload);out.flush();int len=in.readInt();if(len<1||len>262144)throw new IOException("frame");byte[] answer=new byte[len];in.readFully(answer);
+            if("emissor".equals(label())) trace("circuito SOCKS/onion estabelecido");
+            phase="resposta do destinatário";
+            out.writeInt(payload.length);out.write(payload);out.flush();if(submitted!=null)submitted.run();int len=in.readInt();if(len<1||len>262144)throw new IOException("frame");byte[] answer=new byte[len];in.readFully(answer);
+            if("emissor".equals(label())) trace("resposta cifrada recebida, ainda não validada");
             if(dropNext.get() && (dropCondition == null || dropCondition.getAsBoolean()) && dropNext.compareAndSet(true,false)){lost.countDown();throw new IOException("synthetic lost receipt");}return answer;
         } catch(Exception error) {
             String category=error instanceof SocketTimeoutException ? "tempo de socket" :
@@ -83,6 +102,7 @@ public class TorBackend {
                 "synthetic lost receipt".equals(error.getMessage()) ? "recibo descartado no ensaio" :
                 "onion unavailable".equals(error.getMessage()) ? "onion indisponível" : "falha de transporte";
             System.out.println("Tor real: tentativa do " + label() + ": " + category);
+            if("emissor".equals(label())) trace("tentativa terminou: " + category + " em " + phase);
             throw error;
         }
     }

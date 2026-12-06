@@ -40,6 +40,7 @@ public final class BackendReadTest {
         String invite=a.call("create_invite",new JSONObject().put("alias","B")).getString("invite");
         String id=b.call("accept_invite",new JSONObject().put("alias","A").put("invite",invite)).getString("relation");
         BackendTest.waitFor(()->!BackendTest.conversation(a,id).optString("peer_fingerprint").isEmpty(),"join não concluído");
+        BackendTest.awaitComparison(b,id);
         a.call("confirm_fingerprints",req(id)); b.call("confirm_fingerprints",req(id));
         BackendTest.waitFor(()->BackendTest.conversation(a,id).optBoolean("peer_verified") && BackendTest.conversation(b,id).optBoolean("peer_verified"),"confirmação não concluída");
         a.call("send_message",req(id).put("text","primeira mensagem"));
@@ -114,6 +115,7 @@ public final class BackendReadTest {
         String invite=a.call("create_invite_v3",new JSONObject().put("alias","B").put("relay","wss://relay.nostr.net")).getString("invite");
         String id=b.call("accept_invite_v3",new JSONObject().put("invite",invite)).getString("relation");
         BackendNostrTest.until(()->!BackendTest.conversation(a,id).optString("peer_fingerprint").isEmpty(),"join Nostr não concluído");
+        BackendTest.awaitComparison(b,id);
         a.call("confirm_fingerprints",req(id)); b.call("confirm_fingerprints",req(id));
         BackendNostrTest.until(()->BackendTest.conversation(a,id).optBoolean("peer_verified") && BackendTest.conversation(b,id).optBoolean("peer_verified"),"confirmação Nostr não concluída");
         a.call("send_message",req(id).put("text","mensagem Nostr"));
@@ -131,6 +133,7 @@ public final class BackendReadTest {
         String invite=old.call("create_invite",new JSONObject().put("alias","Novo")).getString("invite");
         String id=current.call("accept_invite",new JSONObject().put("invite",invite)).getString("relation");
         BackendTest.waitFor(()->!old.call("get_conversation",req(id)).optString("peer_fingerprint").isEmpty(),"join legado não concluído");
+        BackendTest.awaitComparison(current,id);
         old.call("confirm_fingerprints",req(id)); current.call("confirm_fingerprints",req(id));
         BackendTest.waitFor(()->old.call("get_conversation",req(id)).optBoolean("peer_verified") && BackendTest.conversation(current,id).optBoolean("peer_verified"),"confirmação legada incompleta");
         old.call("send_message",req(id).put("text","texto antigo"));

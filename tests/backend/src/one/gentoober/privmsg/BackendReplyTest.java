@@ -22,6 +22,7 @@ public final class BackendReplyTest {
         String invite=a.call("create_invite",new JSONObject().put("alias","Contato B")).getString("invite");
         String relation=b.call("accept_invite",new JSONObject().put("alias","Contato A").put("invite",invite)).getString("relation");
         BackendTest.waitFor(() -> !BackendTest.conversation(a,relation).optString("peer_fingerprint").isEmpty(),"convite não entregue");
+        BackendTest.awaitComparison(b,relation);
         a.call("confirm_fingerprints",req(relation)); b.call("confirm_fingerprints",req(relation));
         BackendTest.waitFor(() -> BackendTest.conversation(a,relation).optBoolean("peer_verified") && BackendTest.conversation(b,relation).optBoolean("peer_verified"),"confirmação não concluída");
         a.call("send_message",req(relation).put("text","texto anterior sintético"));

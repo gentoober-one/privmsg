@@ -74,6 +74,7 @@ public final class BackendAudioStreamTest {
         String invite=a.call(action,inviteArgs).getString("invite");
         String relation=b.call("nostr".equals(mode)?"accept_invite_v3":"accept_invite",new JSONObject().put("invite",invite)).getString("relation");
         until(() -> !chat(a,relation).optString("peer_fingerprint").isEmpty(),"join ausente");
+        BackendTest.awaitComparison(b,relation);
         a.call("confirm_fingerprints",req(relation)); b.call("confirm_fingerprints",req(relation));
         until(() -> chat(a,relation).optBoolean("peer_verified") && chat(b,relation).optBoolean("peer_verified"),"verificação ausente");
         until(() -> contact(ca,relation).optBoolean("peer_notified") && contact(cb,relation).optBoolean("peer_notified"),"confirmação pendente");

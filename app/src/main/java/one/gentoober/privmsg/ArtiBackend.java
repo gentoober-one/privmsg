@@ -491,19 +491,27 @@ public final class ArtiBackend implements AutoCloseable {
         RuntimeState r=runtime;if(closed||onion==null||!processAlive(r))throw new IOException("Aguardando conexão Tor");return onion;
     }
     public byte[] send(String host,byte[] payload) throws IOException {
+        return send(host,payload,null);
+    }
+    /** Callback means the framed ciphertext was flushed to the Tor stream;
+     * it is not evidence that the peer received or persisted it. */
+    public byte[] send(String host,byte[] payload,Runnable submitted) throws IOException {
         RuntimeState r=runtime;if(closed||onion==null||!processAlive(r))throw new IOException("Aguardando conexão Tor");
         if(localAuthPublic!=null) synchronized(LOCK) {
             if(peerAuthOnion==null || !peerAuthOnion.equals(host) ||
                !Files.isRegularFile(new File(clientAuthDir,relation+".auth_private").toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
                 throw new IOException("Autorização indisponível");
         }
-        return sendToSocks(host,payload,r.socksPort,isolationToken,this);
+        return sendToSocks(host,payload,r.socksPort,isolationToken,this,submitted);
     }
     /** Username/password act as a stream-isolation token in Arti, not access control. */
     static byte[] sendToSocks(String host,byte[] payload,int port,String token)throws IOException {
         return sendToSocks(host,payload,port,token,null);
     }
     static byte[] sendToSocks(String host,byte[] payload,int port,String token,ArtiBackend owner)throws IOException {
+        return sendToSocks(host,payload,port,token,owner,null);
+    }
+    static byte[] sendToSocks(String host,byte[] payload,int port,String token,ArtiBackend owner,Runnable submitted)throws IOException {
         if(!validOnion(host)||payload==null||payload.length==0||payload.length>MAX_FRAME||port<1||port>65535||!validId(token))throw new IOException("Destino ou mensagem inválidos");
         try(Socket socket=new Socket()){
             if(owner!=null)synchronized(owner.sockets){if(owner.closed)throw new IOException("Conexão encerrada");owner.sockets.add(socket);}
@@ -519,6 +527,7 @@ public final class ArtiBackend implements AutoCloseable {
             int atyp=in.readUnsignedByte(),len=atyp==1?4:atyp==4?16:atyp==3?in.readUnsignedByte():-1;if(len<0)throw new IOException("Resposta inválida");
             byte[] addr=new byte[len];in.readFully(addr);in.readUnsignedShort();
             socket.setSoTimeout(TIMEOUT);writeFrame(out,payload);
+            if(submitted!=null)submitted.run();
             socket.setSoTimeout(RESPONSE_TIMEOUT);return readFrame(in);
             } finally {if(owner!=null)owner.sockets.remove(socket);}
         }

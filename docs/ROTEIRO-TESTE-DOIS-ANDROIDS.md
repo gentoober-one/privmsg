@@ -91,9 +91,10 @@ As barras representam amostras das gravações WAV geradas pelo app. Um áudio d
 Executem primeiro em uma relação de teste já verificada. Não desinstalem o aplicativo, não limpem seus dados e não encerrem relações reais.
 
 1. Em B, coloquem temporariamente o aparelho sem internet. Em A, enviem um texto e um áudio curto fictícios; anotem seus estados e a hora.
-2. Voltem a conectar B e abram ambos os aplicativos. Aguardem a retomada por até cinco minutos e observem se texto e áudio aparecem uma única vez e se o remetente recebe a confirmação. Se não aparecerem nesse período, registrem como pendentes; isso não demonstra perda definitiva.
-3. Em ambos, ativem **⋮ → Ativar conexão em segundo plano** e permitam as notificações. Com o destino fora da conversa ou com a tela fechada, enviem uma nova mensagem de teste; observem se há aviso genérico sem conteúdo e se a entrega ocorre ao voltar ao app. Repitam com os papéis invertidos. O Android pode interromper a conexão em segundo plano, portanto registrem exatamente o que aconteceu, sem presumir funcionamento garantido.
-4. Fechem e reabram normalmente os aplicativos; verifiquem histórico, reprodução e ausência de duplicatas. Não usem “limpar dados”, desinstalação ou reinicialização forçada como atalho.
+2. Preparem um cronômetro. Ao religar a internet em B, iniciem-no e anotem esse instante como **T0**. Abram ambos os aplicativos e registrem, separadamente, quando B voltar a ter conectividade, quando o app mostrar uma nova tentativa ou progresso nas partes (se visível), quando o áudio aparecer e quando A receber a confirmação de entrega. Se algum desses eventos não for observável pela interface, anotem **não observável**; não deduzam que o destinatário estava offline apenas pela ausência de recibo. Aguardem pelo menos cinco minutos e, caso ainda esteja pendente, registrem o tempo e o estado sem presumir perda definitiva.
+3. Em B, confiram que o áudio aparece **uma única vez**, reproduzam-no do início ao fim no PRIVMSG e, depois de fechar e reabrir o aplicativo normalmente, confiram novamente que não surgiu uma duplicata. Em A, registrem o instante do ✓ e o número de partes confirmadas, quando exibido.
+4. Em ambos, ativem **⋮ → Ativar conexão em segundo plano** e permitam as notificações. Com o destino fora da conversa ou com a tela fechada, enviem uma nova mensagem de teste; observem se há aviso genérico sem conteúdo e se a entrega ocorre ao voltar ao app. Repitam com os papéis invertidos. O Android pode interromper a conexão em segundo plano, portanto registrem exatamente o que aconteceu, sem presumir funcionamento garantido.
+5. Fechem e reabram normalmente os aplicativos; verifiquem histórico, reprodução e ausência de duplicatas. Não usem “limpar dados”, desinstalação ou reinicialização forçada como atalho.
 
 | Caso | Resultado esperado | Resultado | Observado / tempo / estado |
 |---|---|---|---|
@@ -102,6 +103,8 @@ Executem primeiro em uma relação de teste já verificada. Não desinstalem o a
 | 4.3 Retomada Nostr | Após reconexão, itens são reenviados; confirmação só após persistência e sem duplicatas. | __________ | ______________________________ |
 | 4.4 Segundo plano e notificações | Registrar se conexão e aviso genérico funcionaram em cada aparelho; não presumir garantia do Android. | __________ | ______________________________ |
 | 4.5 Reabrir aplicativos | Mensagens e áudio concluídos permanecem acessíveis e não aparecem duplicados. | __________ | ______________________________ |
+| 4.6 Cronometrar retomada | Registrar T0, conectividade de B, tentativa/progresso visível, chegada do áudio e recibo em A; marcar o que não for observável. | __________ | ______________________________ |
+| 4.7 Áudio único e completo | O áudio aparece uma só vez, continua único após reabrir e é reproduzido do início ao fim. | __________ | ______________________________ |
 
 ## 5. Registro de falha e conclusão
 

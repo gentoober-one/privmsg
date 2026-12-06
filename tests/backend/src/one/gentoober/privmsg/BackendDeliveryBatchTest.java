@@ -29,6 +29,7 @@ public final class BackendDeliveryBatchTest {
         String invite=a.call("create_invite",new JSONObject().put("alias","B")).getString("invite");
         String id=b.call("accept_invite",new JSONObject().put("alias","A").put("invite",invite)).getString("relation");
         BackendTest.waitFor(()->!BackendTest.conversation(a,id).optString("peer_fingerprint").isEmpty(),"join não concluído");
+        BackendTest.awaitComparison(b,id);
         a.call("confirm_fingerprints",req(id)); b.call("confirm_fingerprints",req(id));
         BackendTest.waitFor(()->BackendTest.conversation(a,id).optBoolean("peer_verified") && BackendTest.conversation(b,id).optBoolean("peer_verified"),"confirmação não concluída");
         Thread.sleep(500);

@@ -98,12 +98,18 @@ public final class NostrBackend implements AutoCloseable {
         } catch(Exception error) { if(error instanceof InterruptedException)Thread.currentThread().interrupt();throw new IOException("Identidade indisponível"); }
     }
     public byte[] send(String target,byte[] frame) throws IOException {
+        return send(target,frame,null);
+    }
+    /** Callback confirms only handoff to the local helper's pipe, not relay
+     * publication or delivery to the recipient. */
+    public byte[] send(String target,byte[] frame,Runnable submitted) throws IOException {
         if(!validId(target) || (peer!=null && !peer.equals(target)) || frame==null || frame.length==0 || frame.length>MAX_FRAME) throw new IOException("Quadro indisponível");
         String previous=lastRequest.get();lastRequest.remove();
         if(previous!=null) try { write(new JSONObject().put("op","cancel").put("id",previous)); } catch(Exception ignored) { }
         String id=randomId(); ArrayBlockingQueue<JSONObject> queue=new ArrayBlockingQueue<>(1);pending.put(id,queue);
         try {
             write(new JSONObject().put("op","send").put("id",id).put("peer",target).put("data",b64(frame)));
+            if(submitted!=null)submitted.run();
             JSONObject result=queue.poll(SEND_TIMEOUT_SECONDS,TimeUnit.SECONDS);
             if(result==null || !"response".equals(result.optString("op")) || !target.equals(result.optString("author")))throw new IOException("Resposta indisponível");
             byte[] answer=un64(result.getString("data"));if(answer.length==0 || answer.length>MAX_FRAME)throw new IOException("Resposta indisponível");

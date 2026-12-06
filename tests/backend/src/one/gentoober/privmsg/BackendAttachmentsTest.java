@@ -15,6 +15,7 @@ public final class BackendAttachmentsTest {
         String invite=a.call("create_invite",new JSONObject().put("alias","B")).getString("invite");
         String id=b.call("accept_invite",new JSONObject().put("alias","A").put("invite",invite)).getString("relation");
         BackendTest.waitFor(() -> !BackendTest.conversation(a,id).optString("peer_fingerprint").isEmpty(),"join");
+        BackendTest.awaitComparison(b,id);
         a.call("confirm_fingerprints",BackendTest.request(id)); b.call("confirm_fingerprints",BackendTest.request(id));
         BackendTest.waitFor(() -> BackendTest.conversation(a,id).optBoolean("peer_verified") && BackendTest.conversation(b,id).optBoolean("peer_verified"),"confirmação");
         Thread.sleep(500);

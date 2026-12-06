@@ -116,8 +116,25 @@ public final class BackendAcceptRecoveryTest {
             };
             String id=b.call(version==1 ? "accept_invite" : "accept_invite_v2",new JSONObject().put("alias","A").put("invite",invite)).getString("relation");
             waitFor(dropped::get,"join receipt was not dropped");
-            b.call("confirm_fingerprints",relation(id));
+            BackendTest.reject(() -> b.call("confirm_fingerprints",relation(id)),"acceptor confirmed before join receipt");
+            check(!chat(b,id).optBoolean("local_verified"),"rejected comparison changed verification state");
+            synchronized(a) {
+                JSONObject contact=savedContact(a,id);
+                String fingerprint=contact.getString("peer_fpr");
+                contact.put("peer_fpr","");
+                check("awaiting_identity".equals(chat(a,id).optString("state")),"missing identity was not reflected in state");
+                BackendTest.reject(() -> a.call("confirm_fingerprints",relation(id)),"confirmation accepted without peer fingerprint");
+                contact.put("peer_fpr",fingerprint);
+                check("ready_to_compare".equals(chat(a,id).optString("state")),"comparison did not become available after identity arrival");
+            }
             a.call("confirm_fingerprints",relation(id));
+            check("awaiting_peer".equals(chat(a,id).optString("state")),"unilateral confirmation was treated as bilateral");
+            // Simulate the flag persisted by older versions which allowed early
+            // local confirmation; migration must still withhold traffic.
+            synchronized(b) {
+                savedContact(b,id).put("local_verified",true);
+                persist(b,state(b));
+            }
             waitFor(() -> { synchronized(a) { return savedContact(a,id).optBoolean("peer_notified"); } },"creator did not finish confirmation exchange");
             JSONObject pending=chat(b,id);
             check(pending.optBoolean("local_verified") && pending.optBoolean("peer_verified"),"valid early comparisons were lost");

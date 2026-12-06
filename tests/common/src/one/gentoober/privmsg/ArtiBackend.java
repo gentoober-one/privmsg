@@ -45,6 +45,9 @@ public final class ArtiBackend implements AutoCloseable {
     public void start() throws Exception { delegate.start(); }
     public String getOnion() throws IOException { return delegate.getOnion(); }
     public byte[] send(String host, byte[] payload) throws Exception { return delegate.send(host, payload); }
+    public byte[] send(String host, byte[] payload, Runnable submitted) throws Exception {
+        return delegate.send(host,payload,submitted);
+    }
     public void close() { delegate.close(); }
     public static void deleteRelation(Context context, String id) throws IOException { TorBackend.deleteRelation(context, id); }
 }

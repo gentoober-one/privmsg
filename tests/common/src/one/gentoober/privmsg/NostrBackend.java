@@ -59,9 +59,13 @@ public final class NostrBackend {
     public String localAddress() throws IOException { if(!running) throw new IOException("offline"); return address; }
     public void setPeer(String peer) { }
     public byte[] send(String peer,byte[] frame) throws Exception {
+        return send(peer,frame,null);
+    }
+    public byte[] send(String peer,byte[] frame,Runnable submitted) throws Exception {
         if(!running) throw new IOException("offline");
         NostrBackend remote=ACTIVE.get(peer);
         if(remote==null || !remote.running) throw new IOException("offline");
+        if(submitted!=null)submitted.run();
         byte[] reply;
         synchronized(remote.callbackLock) {
             if(!remote.running) throw new IOException("offline");

@@ -25,7 +25,8 @@ public final class ReceiveRaceTest {
             senderContext=new Context(new File(dir,name));sender=new AndroidBackend(senderContext);sender.call("create_profile",new JSONObject());
             String invite=receiver.call("create_invite",new JSONObject().put("alias",name)).getString("invite");
             id=sender.call("accept_invite",new JSONObject().put("alias","R").put("invite",invite)).getString("relation");
-            BackendTest.waitFor(()->!BackendTest.conversation(receiver,id).optString("peer_fingerprint").isEmpty(),"join");
+            BackendTest.waitFor(()->"ready_to_compare".equals(BackendTest.conversation(receiver,id).optString("state")) &&
+                "ready_to_compare".equals(BackendTest.conversation(sender,id).optString("state")),"identities or join receipt unavailable");
             receiver.call("confirm_fingerprints",BackendTest.request(id));sender.call("confirm_fingerprints",BackendTest.request(id));
             BackendTest.waitFor(()->BackendTest.conversation(receiver,id).optBoolean("peer_verified") && BackendTest.conversation(sender,id).optBoolean("peer_verified"),"confirm");
             senderFpr=BackendTest.conversation(sender,id).getString("local_fingerprint");recipientFpr=BackendTest.conversation(receiver,id).getString("local_fingerprint");

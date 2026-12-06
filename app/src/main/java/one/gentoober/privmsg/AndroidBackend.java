@@ -66,6 +66,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         void start() throws Exception;
         String address() throws Exception;
         byte[] send(String peer, byte[] packet) throws Exception;
+        byte[] send(String peer, byte[] packet, Runnable submitted) throws Exception;
         void setPeerAuth(String peer, String key) throws Exception;
         void setPeer(String peer) throws Exception;
         void acknowledge() throws Exception;
@@ -78,6 +79,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         public void start() throws Exception { backend.start(); }
         public String address() throws Exception { return backend.getOnion(); }
         public byte[] send(String peer, byte[] packet) throws Exception { return backend.send(peer,packet); }
+        public byte[] send(String peer, byte[] packet, Runnable submitted) throws Exception { return backend.send(peer,packet,submitted); }
         public void setPeerAuth(String peer, String key) throws Exception { backend.setPeerAuth(peer,key); }
         public void setPeer(String peer) { }
         public void acknowledge() { }
@@ -90,6 +92,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         public void start() throws Exception { backend.start(); }
         public String address() throws Exception { return backend.localAddress(); }
         public byte[] send(String peer, byte[] packet) throws Exception { return backend.send(peer,packet); }
+        public byte[] send(String peer, byte[] packet, Runnable submitted) throws Exception { return backend.send(peer,packet,submitted); }
         public void setPeerAuth(String peer, String key) throws Exception { throw new Exception("autorização inválida"); }
         public void setPeer(String peer) throws Exception { backend.setPeer(peer); }
         public void acknowledge() throws Exception { backend.acknowledge(); }
@@ -257,6 +260,17 @@ public final class AndroidBackend implements PrivmsgBackend {
         // An older APK may have accepted this same join without persisting its
         // nickname. Its retry can still get a receipt without changing state.
         return !contact.optBoolean("join_nickname_checked") || java.util.Objects.equals(nickname, contact.opt("peer_nickname"));
+    }
+    /** The transport is fixed when the relation is created and is never
+     * switched automatically; the UI shows it so the active mode is visible. */
+    private static String transportName(JSONObject c) {
+        try {
+            switch (protocolVersion(c)) {
+                case 2: return "tor_restricted";
+                case 3: return "nostr";
+                default: return "tor";
+            }
+        } catch (Exception invalid) { return "unknown"; }
     }
     private static int protocolVersion(JSONObject c) throws Exception {
         if (!c.has("protocol_v")) return 1;
@@ -468,7 +482,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         for (java.util.Iterator<String> i = all.keys(); i.hasNext();) {
             String id=i.next(); JSONObject c=all.getJSONObject(id);
             if (initializing.contains(id)) continue;
-            result.put(new JSONObject().put("id",id).put("alias",c.getString("alias")).put("state",contactState(id,c)));
+            result.put(new JSONObject().put("id",id).put("alias",c.getString("alias")).put("state",contactState(id,c)).put("transport",transportName(c)));
         }
         return okay().put("profile",state.optBoolean("profile",false)).put("contacts",result);
     }
@@ -478,10 +492,16 @@ public final class AndroidBackend implements PrivmsgBackend {
         if (c.optBoolean("join_rejected")) return "invite_used";
         if (c.optBoolean("invite_expired")) return "invite_expired";
         if (c.optInt("protocol_v",1)!=3 && ArtiBackend.identityUnavailable(id)) return "identity_unavailable";
+        if (c.has("invite_expires") && !c.optBoolean("invite_used")) return "awaiting_acceptance";
         if (acceptancePending(c)) return "awaiting_join";
-        if (!c.optBoolean("local_verified")) return "pending";
+        if (!hasComparisonFingerprints(c)) return "awaiting_identity";
+        if (!c.optBoolean("local_verified")) return "ready_to_compare";
         if (!c.optBoolean("peer_verified")) return "awaiting_peer";
         return "verified";
+    }
+    private static boolean hasComparisonFingerprints(JSONObject c) {
+        return c.optString("local_fpr", "").matches("(?:[A-F0-9]{40}|[A-F0-9]{64})")
+            && c.optString("peer_fpr", "").matches("(?:[A-F0-9]{40}|[A-F0-9]{64})");
     }
     private static boolean acceptancePending(JSONObject c) {
         return c.has("accept_token") || c.has("pending_join");
@@ -646,14 +666,17 @@ public final class AndroidBackend implements PrivmsgBackend {
 
     private JSONObject conversation(String id) throws Exception {
         JSONObject c=contact(id);
-        return okay().put("alias",c.getString("alias")).put("state",contactState(id,c))
+        return okay().put("alias",c.getString("alias")).put("state",contactState(id,c)).put("transport",transportName(c))
             .put("local_nickname",c.opt("local_nickname")).put("peer_nickname",c.opt("peer_nickname"))
             .put("local_fingerprint",c.optString("local_fpr","")).put("peer_fingerprint",c.optString("peer_fpr",""))
             .put("local_verified",c.optBoolean("local_verified")).put("peer_verified",c.optBoolean("peer_verified"))
-            .put("messages",c.getJSONArray("messages"));
+            .put("messages",c.getJSONArray("messages")).put("delivery_phases",deliveryPhases(id));
     }
     private JSONObject confirm(String id) throws Exception {
-        JSONObject c=contact(id); if (c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optBoolean("invite_expired") || c.optBoolean("join_rejected") || !c.has("peer_fpr")) throw new Exception("contato indisponível");
+        JSONObject c=contact(id);
+        if (c.optBoolean("blocked") || c.optBoolean("key_changed") || c.optBoolean("invite_expired") || c.optBoolean("join_rejected")
+                || acceptancePending(c) || (c.has("invite_expires") && !c.optBoolean("invite_used")) || !hasComparisonFingerprints(c))
+            throw new Exception("contato indisponível");
         c.put("local_verified",true); save();
         // Transmission is scheduled separately to avoid declaring remote confirmation prematurely.
         schedulePump(id); return okay();
@@ -879,7 +902,33 @@ public final class AndroidBackend implements PrivmsgBackend {
     }
     private final java.util.Map<String, PumpSlot> delivery = new java.util.HashMap<>();
 
+    // Observation only: never persisted or used to decide trust, retries or
+    // delivery. A lost process/connection simply returns an item to the queue.
+    private static final class DeliveryAttempt { String phase="sending"; }
+    private final java.util.Map<String,java.util.Map<String,DeliveryAttempt>> deliveryAttempts=new java.util.HashMap<>();
+    private synchronized DeliveryAttempt beginDelivery(String relation,String message) {
+        DeliveryAttempt attempt=new DeliveryAttempt();
+        deliveryAttempts.computeIfAbsent(relation,ignored -> new java.util.HashMap<>()).put(message,attempt);
+        return attempt;
+    }
+    private synchronized void submittedDelivery(String relation,String message,DeliveryAttempt attempt) {
+        java.util.Map<String,DeliveryAttempt> attempts=deliveryAttempts.get(relation);
+        if(attempts!=null && attempts.get(message)==attempt) attempt.phase="awaiting_ack";
+    }
+    private synchronized void finishDelivery(String relation,String message,DeliveryAttempt attempt) {
+        java.util.Map<String,DeliveryAttempt> attempts=deliveryAttempts.get(relation);
+        if(attempts!=null && attempts.get(message)==attempt) {
+            attempts.remove(message); if(attempts.isEmpty()) deliveryAttempts.remove(relation);
+        }
+    }
+    private synchronized JSONObject deliveryPhases(String relation) throws Exception {
+        JSONObject result=new JSONObject(); java.util.Map<String,DeliveryAttempt> attempts=deliveryAttempts.get(relation);
+        if(attempts!=null) for(java.util.Map.Entry<String,DeliveryAttempt> entry:attempts.entrySet()) result.put(entry.getKey(),entry.getValue().phase);
+        return result;
+    }
+
     private synchronized void cancelPump(String id) {
+        deliveryAttempts.remove(id);
         PumpSlot slot = delivery.remove(id);
         if (slot != null && slot.timer != null) slot.timer.cancel(false);
     }
@@ -1043,9 +1092,14 @@ public final class AndroidBackend implements PrivmsgBackend {
         }
     }
     private JSONObject authenticatedResponse(PeerTransport network,JSONObject contact,String id,byte[] packet,OpenPgp g,Set<String> types,String reference) throws Exception {
+        return authenticatedResponse(network,contact,id,packet,g,types,reference,null);
+    }
+    private JSONObject authenticatedResponse(PeerTransport network,JSONObject contact,String id,byte[] packet,OpenPgp g,Set<String> types,String reference,String messageId) throws Exception {
         boolean valid=false;
+        DeliveryAttempt attempt=messageId==null ? null : beginDelivery(id,messageId);
         try {
-            JSONObject response=object(network.send(peerAddress(contact),packet));
+            JSONObject response=object(attempt==null ? network.send(peerAddress(contact),packet)
+                : network.send(peerAddress(contact),packet,() -> submittedDelivery(id,messageId,attempt)));
             JSONObject ack=g.open(un64(response.getString("payload")),contact.getString("peer_fpr"),contact.getString("local_fpr"),id,types,protocolVersion(contact));
             if(!reference.equals(ack.optString("reference"))) throw new Exception("recibo inválido");
             valid=true;
@@ -1053,6 +1107,7 @@ public final class AndroidBackend implements PrivmsgBackend {
         } finally {
             // Do not retain an invalid request, and never report it delivered.
             if(!valid) cancelResponse(network);
+            if(attempt!=null) finishDelivery(id,messageId,attempt);
         }
     }
     private static final class DeliveryUpdate {
@@ -1199,7 +1254,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                 continue;
             }
             JSONObject packet=new JSONObject().put("kind","message").put("payload",m.getString("cipher"));
-            authenticatedResponse(network,c,id,bytes(packet),g,Collections.singleton("ack"),m.getString("id"));
+            authenticatedResponse(network,c,id,bytes(packet),g,Collections.singleton("ack"),m.getString("id"),m.getString("id"));
             try {
                 delivered.add(new DeliveryUpdate(m.getString("id"),m.getString("cipher"),"delivered"));
                 boolean persisted=version!=3;
@@ -1835,7 +1890,7 @@ public final class AndroidBackend implements PrivmsgBackend {
                 cipher=g.seal(envelope,c.getString("local_fpr"),c.getString("peer_fpr"));
             } finally { java.util.Arrays.fill(chunk,(byte)0); }
             JSONObject packet=new JSONObject().put("kind","message").put("payload",b64(cipher));
-            authenticatedResponse(network,c,id,bytes(packet),g,Collections.singleton("ack"),ids.getString(part));
+            authenticatedResponse(network,c,id,bytes(packet),g,Collections.singleton("ack"),ids.getString(part),m.getString("id"));
             boolean saved=false;
             try { synchronized(this) {
                 JSONObject current=contact(id); if(current.optBoolean("blocked") || current.optBoolean("key_changed")) return;

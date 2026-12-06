@@ -69,7 +69,7 @@ public final class MainActivity extends Activity {
     private ScrollView pageScroll;
     private LinearLayout replyPreview;
     private TextView replyDescription;
-    private TextView conversationTitle, conversationAvatar, stateLabel;
+    private TextView conversationTitle, conversationAvatar, stateLabel, verificationHint;
     private Button sendButton, verifyButton, attachButton;
     private EditText composer;
     private volatile String conversation;
@@ -649,7 +649,7 @@ public final class MainActivity extends Activity {
             row.setBackground(ripple(null, shape(Color.WHITE, 0))); row.setOnClickListener(v -> openConversation(id));
             row.addView(avatar(alias, 54), new LinearLayout.LayoutParams(dp(54), dp(54)));
             LinearLayout column = new LinearLayout(this); column.setOrientation(LinearLayout.VERTICAL); column.setPadding(dp(14), 0, 0, 0);
-            column.addView(text(alias, 16, FG, true)); column.addView(text(displayState(item.optString("state", "pending")), 14, MUTED, false));
+            column.addView(text(alias, 16, FG, true)); column.addView(text(transportLabel(item.optString("transport", "")) + " · " + displayState(item.optString("state", "pending")), 14, MUTED, false));
             row.addView(column, new LinearLayout.LayoutParams(0, -2, 1)); list.addView(row); shown++;
         }
         if (shown == 0) {
@@ -896,7 +896,11 @@ public final class MainActivity extends Activity {
         top.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48))); screen.addView(top, new LinearLayout.LayoutParams(-1, dp(60)));
         LinearLayout verification = new LinearLayout(this); verification.setGravity(Gravity.CENTER_VERTICAL);
         verification.setPadding(dp(14), dp(8), dp(10), dp(8)); verification.setBackground(cardBackground(dp(18)));
-        verification.addView(text(tr("Verificação do contato"), 14, FG, true), new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout verificationDetails = new LinearLayout(this); verificationDetails.setOrientation(LinearLayout.VERTICAL);
+        verificationDetails.addView(text(tr("Verificação do contato"), 14, FG, true));
+        verificationHint = text(tr("Aguardando identidade do contato."), 12, MUTED, false);
+        verificationDetails.addView(verificationHint);
+        verification.addView(verificationDetails, new LinearLayout.LayoutParams(0, -2, 1));
         verifyButton = cardButton(tr("Verificar"), true, false); verifyButton.setContentDescription(tr("Comparar fingerprints"));
         verifyButton.setOnClickListener(v -> verifyConversation()); verifyButton.setEnabled(false);
         verification.addView(verifyButton); LinearLayout.LayoutParams verifyParams = new LinearLayout.LayoutParams(-1, -2); verifyParams.setMargins(dp(12), dp(8), dp(12), dp(8)); screen.addView(verification, verifyParams);
@@ -1593,13 +1597,12 @@ public final class MainActivity extends Activity {
     }
     private void updateConversation(JSONObject value) {
         currentConversation = value;
-        boolean confirmed = value.optBoolean("local_verified", false) && value.optBoolean("peer_verified", false);
         String state = value.optString("state", "pending");
+        boolean confirmed = "verified".equals(state) && value.optBoolean("local_verified", false) && value.optBoolean("peer_verified", false);
         if (state.equals("invite_used") && !inviteUsedNoticeShown) {
             inviteUsedNoticeShown = true;
             alert(tr("Convite já utilizado"), tr("Este convite já foi utilizado. Encerre esta conversa e peça um novo convite."));
         }
-        if (state.equals("key_changed") || state.equals("blocked") || state.equals("pending") || state.equals("awaiting_join") || state.equals("identity_unavailable") || state.equals("invite_expired") || state.equals("invite_used")) confirmed = false;
         String stateText = state.equals("key_changed")
                 ? tr("Chave alterada. Encerre a relação e crie um novo convite para comparar as novas fingerprints.")
                 : state.equals("identity_unavailable")
@@ -1610,10 +1613,14 @@ public final class MainActivity extends Activity {
         conversationTitle.setText(alias);
         TextView currentAvatar = avatar(alias, 40);
         conversationAvatar.setText(currentAvatar.getText()); conversationAvatar.setBackground(currentAvatar.getBackground());
+        stateText = transportLabel(value.optString("transport", "")) + " · " + stateText;
         stateLabel.setText(peerName.isEmpty() || peerName.equals(alias) ? stateText : stateText + tr("\nApelido do contato: ") + peerName);
         sendButton.setEnabled(confirmed && !messageSending);
         attachButton.setEnabled(confirmed);
-        verifyButton.setEnabled(!state.equals("blocked") && !state.equals("key_changed") && !state.equals("awaiting_join") && !state.equals("identity_unavailable") && !state.equals("invite_expired") && !state.equals("invite_used") && !value.optBoolean("local_verified", false));
+        boolean canCompare = "ready_to_compare".equals(state) && !value.optBoolean("local_verified", false)
+                && comparisonFingerprintsAvailable(value);
+        verifyButton.setEnabled(canCompare);
+        verificationHint.setText(verificationExplanation(state));
         final ScrollView scroll = pageScroll;
         JSONArray list = value.optJSONArray("messages");
         boolean shouldScroll = scrollToLatest;
@@ -1636,7 +1643,8 @@ public final class MainActivity extends Activity {
         displayedMessageIds = nextMessageIds;
         // Serialize each item once; the list digest is derived from the item
         // digests instead of serializing the whole list a second time.
-        java.util.List<byte[]> nextItems = itemDigests(list);
+        JSONObject deliveryPhases = value.optJSONObject("delivery_phases");
+        java.util.List<byte[]> nextItems = itemDigests(list, deliveryPhases);
         byte[] digest = null;
         if (nextItems != null) try {
             java.security.MessageDigest whole = java.security.MessageDigest.getInstance("SHA-256");
@@ -1741,19 +1749,20 @@ public final class MainActivity extends Activity {
                     }
                     if (sent && !pendingEdit) {
                         String deliveryState = item.optString("delivery", "waiting");
-                        String status = displayState(deliveryState);
+                        String phase = deliveryPhases == null ? "" : deliveryPhases.optString(item.optString("id", ""), "");
+                        String status = "queued".equals(deliveryState) ? queuedDeliveryState(phase) : displayState(deliveryState);
                         String accessibleStatus = status;
                         if ("delivered".equals(deliveryState)) {
                             boolean read = item.optBoolean("read", false);
                             status = read ? "✓✓" : "✓";
-                            accessibleStatus = tr(read ? "Lida" : "Entregue");
+                            accessibleStatus = tr(read ? "Exibida" : "Entregue");
                         }
                         if (attachment && "queued".equals(deliveryState)) {
                             JSONArray parts = item.optJSONArray("part_ids");
                             int confirmedParts = item.optInt("next_part", -1);
-                            status = tr("Pendente");
+                            status = queuedDeliveryState(phase);
                             if (parts != null && parts.length() > 0 && confirmedParts >= 0 && confirmedParts <= parts.length())
-                                status = String.format(java.util.Locale.getDefault(), tr("Pendente · %1$d de %2$d partes confirmadas"), confirmedParts, parts.length());
+                                status += " · " + String.format(java.util.Locale.getDefault(), tr("%1$d de %2$d partes confirmadas"), confirmedParts, parts.length());
                             accessibleStatus = status;
                         }
                         detail += (detail.isEmpty() ? "" : " · ") + status;
@@ -1783,7 +1792,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.setMargins(0, dp(3), 0, dp(3));
         chips.addView(chip, params);
     }
-    private java.util.List<byte[]> itemDigests(JSONArray list) {
+    private java.util.List<byte[]> itemDigests(JSONArray list, JSONObject deliveryPhases) {
         try {
             java.security.MessageDigest hash = java.security.MessageDigest.getInstance("SHA-256");
             java.util.List<byte[]> result = new java.util.ArrayList<>();
@@ -1792,7 +1801,10 @@ public final class MainActivity extends Activity {
                 if (item == null) { result.add(new byte[0]); continue; }
                 String serialized = item.toString();
                 if (serialized == null) return null;
-                result.add(hash.digest(serialized.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                hash.update(serialized.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                hash.update((byte) 0);
+                if (deliveryPhases != null) hash.update(deliveryPhases.optString(item.optString("id", ""), "").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                result.add(hash.digest());
             }
             return result;
         } catch (java.security.NoSuchAlgorithmException unavailable) { return null; }
@@ -1827,7 +1839,9 @@ public final class MainActivity extends Activity {
         final JSONObject c = currentConversation; final String id = conversation;
         if (c == null || id == null) return;
         String local = c.optString("local_fingerprint", ""), peer = c.optString("peer_fingerprint", "");
-        if (local.isEmpty() || peer.isEmpty()) { alert(tr("Verificação indisponível"), tr("Aguarde a identidade do contato chegar para comparar as fingerprints.")); return; }
+        if (!"ready_to_compare".equals(c.optString("state")) || c.optBoolean("local_verified") || !comparisonFingerprintsAvailable(c)) {
+            alert(tr("Verificação indisponível"), verificationExplanation(c.optString("state", "awaiting_identity"))); return;
+        }
         LinearLayout fingerprints = new LinearLayout(this); fingerprints.setOrientation(LinearLayout.VERTICAL);
         fingerprints.addView(fingerprintBlock(tr("Sua fingerprint:"), local)); fingerprints.addView(fingerprintBlock(tr("Fingerprint do contato:"), peer));
         showDialog(new CardBuilder().setTitle(tr("Compare as duas fingerprints"))
@@ -1835,11 +1849,26 @@ public final class MainActivity extends Activity {
             .setNegativeButton(tr("Ainda não conferi"), null).setPositiveButton(tr("Comparei as duas"), (d, w) ->
                 call("confirm_fingerprints", args("relation", id), result -> { if (result != null && id.equals(conversation)) refreshConversation(); }, false)).create());
     }
+    private static boolean comparisonFingerprintsAvailable(JSONObject c) {
+        return c != null && c.optString("local_fingerprint", "").matches("(?:[A-F0-9]{40}|[A-F0-9]{64})")
+                && c.optString("peer_fingerprint", "").matches("(?:[A-F0-9]{40}|[A-F0-9]{64})");
+    }
+    private String verificationExplanation(String state) {
+        switch (state) {
+            case "awaiting_acceptance": return tr("Aguardando o contato aceitar o convite.");
+            case "awaiting_join": return tr("Aguardando a confirmação do convite.");
+            case "awaiting_identity": case "pending": return tr("Aguardando as identidades para comparar as fingerprints.");
+            case "ready_to_compare": return tr("Compare as fingerprints por um canal independente.");
+            case "awaiting_peer": return tr("Você confirmou. Aguarde a confirmação do contato.");
+            case "verified": return tr("Ambos confirmaram as fingerprints.");
+            default: return displayState(state);
+        }
+    }
     private String displayState(String state) {
         switch (state) {
             case "connected": return tr("Conectado");
             case "verified": return tr("Contato verificado");
-            case "waiting": case "queued": return tr("Aguardando conexão");
+            case "waiting": case "queued": return tr("Na fila");
             case "delivered": return tr("Entregue");
             case "expired": return tr("Prazo de entrega expirado");
             case "invite_expired": return tr("Convite expirado. Encerre a relação e peça outro convite.");
@@ -1847,9 +1876,28 @@ public final class MainActivity extends Activity {
             case "key_changed": return tr("Chave alterada");
             case "identity_unavailable": return tr("Identidade onion indisponível");
             case "blocked": return tr("Bloqueado");
-            case "awaiting_join": return tr("Aguardando confirmação do convite. Verifique se os dois aparelhos estão conectados ao Tor.");
+            case "awaiting_acceptance": return tr("Aguardando aceite do convite");
+            case "awaiting_identity": return tr("Aguardando identidade do contato");
+            case "ready_to_compare": return tr("Pronto para comparar fingerprints");
+            case "awaiting_join": return tr("Aguardando confirmação do convite");
             case "awaiting_peer": return tr("Aguardando confirmação do contato");
             default: return tr("Pendente de verificação");
+        }
+    }
+    /** Transport chosen when the relation was created; never switched silently. */
+    private String transportLabel(String transport) {
+        switch (transport) {
+            case "tor": return "Tor";
+            case "tor_restricted": return tr("Tor (acesso restrito)");
+            case "nostr": return "Nostr";
+            default: return tr("Transporte desconhecido");
+        }
+    }
+    private String queuedDeliveryState(String phase) {
+        switch (phase) {
+            case "sending": return tr("Enviando");
+            case "awaiting_ack": return tr("Aguardando confirmação de entrega");
+            default: return tr("Na fila");
         }
     }
 }

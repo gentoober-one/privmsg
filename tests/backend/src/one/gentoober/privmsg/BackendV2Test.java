@@ -34,6 +34,7 @@ public final class BackendV2Test {
         check(invite.startsWith("privmsg2:"),"prefixo v2 ausente");
         check(InviteInput.looksComplete(invite),"interface rejeitou convite v2 completo");
         String id=first.call("status",new JSONObject()).getJSONArray("contacts").getJSONObject(0).getString("id");
+        check("tor_restricted".equals(chat(first,id).optString("transport")),"transporte Tor restrito não exposto à interface");
         JSONObject initial=contact(firstContext,id);
         String firstGrant=initial.getString("grant_auth_private");
         check(initial.getInt("protocol_v")==2,"versão v2 ausente");
@@ -56,6 +57,7 @@ public final class BackendV2Test {
         check(firstGrant.equals(acceptedState.getString("peer_auth_private")),"credencial do convite não vinculada");
         check(received.getString("peer_auth_private").matches("[A-Z2-7]{51}[AQ]"),"credencial do join ausente");
         check(!received.has("grant_auth_private") && !acceptedState.has("grant_auth_private"),"segredo de concessão retido desnecessariamente");
+        BackendTest.awaitComparison(second,id);
         first.call("confirm_fingerprints",args(id)); second.call("confirm_fingerprints",args(id));
         until(() -> chat(first,id).optBoolean("peer_verified") && chat(second,id).optBoolean("peer_verified"),"confirmação bilateral v2 não concluída");
         TorBackend.loseCondition=packet -> {

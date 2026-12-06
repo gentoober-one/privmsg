@@ -2,7 +2,7 @@
 # GnuPG and Tor Linux real; Android Tor JNI, storage and GPG process wrappers simulated.
 set -eu
 cd "$(dirname "$0")/../.."
-TEMP=$(mktemp -d /tmp/privmsg-backend-tor-test-XXXXXX)
+TEMP=$(mktemp -d "${TMPDIR:-/tmp}/privmsg-backend-tor-test-XXXXXX")
 cleanup() {
   find "$TEMP" -type d -name 'gpg-*' -exec gpgconf --homedir '{}' --kill gpg-agent \; >/dev/null 2>&1 || true
   rm -rf -- "$TEMP"

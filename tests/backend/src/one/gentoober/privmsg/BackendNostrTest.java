@@ -53,6 +53,7 @@ public final class BackendNostrTest {
         String invite=a.call("create_invite_v3",new JSONObject().put("alias","B").put("relay","wss://relay.nostr.net")).getString("invite");
         check(invite.startsWith("privmsg3:") && InviteInput.looksComplete(invite),"convite v3 não reconhecido");
         String id=a.call("status",new JSONObject()).getJSONArray("contacts").getJSONObject(0).getString("id");
+        check("nostr".equals(chat(a,id).optString("transport")) && "nostr".equals(a.call("status",new JSONObject()).getJSONArray("contacts").getJSONObject(0).optString("transport")),"transporte Nostr não exposto à interface");
         JSONObject initial=contact(aContext,id), wrapper=new JSONObject(new String(Base64.getUrlDecoder().decode(invite.substring(9)),StandardCharsets.UTF_8));
         OpenPgp inviter=new OpenPgp(new GpgEngine(aContext,id));
         inviter.setPassphrase(initial.getString("gpg_passphrase").getBytes(StandardCharsets.US_ASCII));
@@ -93,6 +94,7 @@ public final class BackendNostrTest {
         JSONObject aState=contact(aContext,id), bState=contact(bContext,id);
         check(aState.getString("peer_nostr").equals(bState.getString("local_nostr")) && bState.getString("peer_nostr").equals(aState.getString("local_nostr")),"chaves Nostr não fixadas bilateralmente");
         reject(() -> b.call("accept_invite_v3",new JSONObject().put("invite",invite)),"convite repetido aceito no mesmo aparelho");
+        BackendTest.awaitComparison(b,id);
         a.call("confirm_fingerprints",args(id)); b.call("confirm_fingerprints",args(id));
         until(() -> chat(a,id).optBoolean("peer_verified") && chat(b,id).optBoolean("peer_verified"),"confirmação v3 incompleta");
         String bf=chat(b,id).getString("local_fingerprint");
