@@ -6,7 +6,7 @@
         android:shortcutShortLabel="@string/settings_shortcut">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="one.gentoober.privmsg"
+            android:targetPackage="@string/privmsg_package"
             android:targetClass="one.gentoober.privmsg.SettingsActivity" />
     </shortcut>
 </shortcuts>

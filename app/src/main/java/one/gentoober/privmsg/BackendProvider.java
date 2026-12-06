@@ -4,6 +4,7 @@ import android.content.Context;
 
 /** One backend owns the store, Tor listener and GnuPG instances in this process. */
 public final class BackendProvider {
+    interface MailboxWake { void wakeMailbox(); }
     private static PrivmsgBackend instance;
     private BackendProvider() { }
     private static synchronized PrivmsgBackend resolve(Context context) throws Exception {
@@ -21,7 +22,12 @@ public final class BackendProvider {
             final PrivmsgBackend backend;
             try { backend = resolve(application); }
             catch (Exception unavailable) { throw new IllegalStateException("Estado privado indisponível"); }
-            return backend.call(action, args);
+            org.json.JSONObject result=backend.call(action, args);
+            if(application instanceof MailboxWake && ("send_message".equals(action) || "retry_mailbox".equals(action) || "mark_read".equals(action))) {
+                // A scheduling failure cannot undo a durable local write. Periodic work catches up.
+                try { ((MailboxWake)application).wakeMailbox(); } catch(RuntimeException unavailable) { }
+            }
+            return result;
         };
     }
 }

@@ -12,3 +12,7 @@ __pycache__/
 *.mobileprovision
 *.provisionprofile
 .DS_Store
+
+/.gradle/
+/.kotlin/
+/local.properties

@@ -82,20 +82,6 @@ ACTUAL_LOCK=$(sha256sum "$ROOT/tools/nostr-transport/Cargo.lock" | awk '{print $
 cp "$NOSTR_BIN" "$WORK/lib/arm64-v8a/libnostr-transport.so"
 "$ROOT/prepare-arti-supervisor.sh"
 cp "$ROOT/build/arti-android/libarti-supervisor.so" "$WORK/lib/arm64-v8a/libarti-supervisor.so"
-unzip -p "$CACHE/tor.aar" classes.jar > "$WORK/tor.jar"
-unzip -p "$CACHE/localbroadcast.aar" classes.jar > "$WORK/localbroadcast.jar"
-# The Android platform stubs omit LambdaMetafactory; compile against the host JRE
-# plus android.jar, then desugar Java lambdas into DEX with D8.
-set --
-for source in "$ROOT"/app/src/main/java/one/gentoober/privmsg/*.java; do
-  # The old C Tor adapter remains in the repository for migration tests, but
-  # is not compiled or shipped in the Arti application.
-  [ "$(basename "$source")" = TorBackend.java ] || set -- "$@" "$source"
-done
-java -jar "$CACHE/ecj.jar" -1.8 -encoding UTF-8 -classpath "$SDK:$ZXING_JAR" -d "$WORK/classes" "$@"
-# D8 accepts compiled class directories via zip archive.
-(cd "$WORK/classes" && zip -qr "$WORK/app-classes.jar" .)
-java -cp "$CACHE/r8.jar" com.android.tools.r8.D8 --min-api 29 --lib "$SDK" --output "$WORK/dex" "$WORK/app-classes.jar" "$ZXING_JAR"
 mkdir -p "$WORK/assets/licenses/arti"
 cp -R "$ROOT/app/src/main/assets/." "$WORK/assets/"
 cp "$ARTI_NOTICES"/dependencias.tsv "$ARTI_NOTICES"/pendencias.tsv "$ARTI_NOTICES"/avisos-fontes.tar.gz "$ARTI_NOTICES"/*.sha256 "$WORK/assets/licenses/arti/"
@@ -105,10 +91,17 @@ mkdir -p "$WORK/assets/licenses/nostr"
 cp "$NOSTR_NOTICES"/dependencias.tsv "$NOSTR_NOTICES"/pendencias.tsv "$NOSTR_NOTICES"/avisos-fontes.tar.gz \
   "$NOSTR_NOTICES"/nostr-arm64.sha256 "$NOSTR_NOTICES"/Cargo.lock.sha256 "$WORK/assets/licenses/nostr/"
 cp "$ROOT/docs/licencas-nostr.md" "$WORK/assets/licenses/nostr/INVENTARIO.md"
-"$TOOLS/aapt" package -f -M "$ROOT/app/src/main/AndroidManifest.xml" -I "$SDK" -A "$WORK/assets" -S "$ROOT/app/src/main/res" -F "$ROOT/build/unsigned.apk"
-(cd "$WORK/dex" && zip -q -u "$ROOT/build/unsigned.apk" classes.dex)
-(cd "$WORK" && zip -q -r "$ROOT/build/unsigned.apk" lib)
-"$TOOLS/zipalign" -f -p 4 "$ROOT/build/unsigned.apk" "$ROOT/build/aligned.apk"
+# AGP merges WorkManager's services, initialization provider and resources.
+export PRIVMSG_NATIVE_INPUT="$WORK"
+export PRIVMSG_ZXING_JAR="$ZXING_JAR"
+variant=debug
+set -- assembleDebug
+if [ "${PRIVMSG_ANDROID_BUILD_MODE:-debug}" = release ]; then variant=release; set -- assembleRelease; fi
+if [ "${PRIVMSG_DISPOSABLE:-0}" = 1 ]; then set -- "$@" -PmailboxLab; fi
+if [ "${PRIVMSG_GRADLE_OFFLINE:-0}" = 1 ]; then set -- "$@" --offline; fi
+"${PRIVMSG_GRADLE:-gradle}" "$@"
+if [ "$variant" = debug ]; then built=privmsg-debug.apk; else built=privmsg-release-unsigned.apk; fi
+cp "$ROOT/build/outputs/apk/$variant/$built" "$ROOT/build/aligned.apk"
 if [ "${PRIVMSG_ANDROID_BUILD_MODE:-debug}" = release ]; then
   APK="$ROOT/dist/privmsg-android-release.apk"
 else

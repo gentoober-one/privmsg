@@ -1,0 +1,38 @@
+// WorkManager needs Android manifest merging, resources and transitive AndroidX dependencies.
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies { classpath 'com.android.tools.build:gradle:9.2.1' }
+}
+apply plugin: 'com.android.application'
+android {
+    namespace 'one.gentoober.privmsg'
+    compileSdk { version = release(37) { minorApiLevel = 0 } }
+    buildToolsVersion '37.0.0'
+    defaultConfig {
+        applicationId providers.gradleProperty('mailboxLab').isPresent() ? 'one.gentoober.privmsg.mailboxlab' : 'one.gentoober.privmsg'
+        resValue "string", "privmsg_package", applicationId
+        minSdk 29
+        targetSdk 35
+    }
+    buildFeatures { resValues = true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    sourceSets.main {
+        manifest.srcFile 'app/src/main/AndroidManifest.xml'
+        java.srcDirs = ['app/src/main/java']
+        java.exclude '**/TorBackend.java'
+        res.srcDirs = ['app/src/main/res']
+        assets.srcDirs = [new File(System.getenv('PRIVMSG_NATIVE_INPUT'), 'assets')]
+        jniLibs.srcDirs = [new File(System.getenv('PRIVMSG_NATIVE_INPUT'), 'lib')]
+    }
+    packaging {
+        jniLibs.useLegacyPackaging = true
+        jniLibs.keepDebugSymbols += ['**/*.so']
+    }
+}
+dependencies {
+    implementation 'androidx.work:work-runtime:2.12.0'
+    implementation files(providers.environmentVariable('PRIVMSG_ZXING_JAR').get())
+}
