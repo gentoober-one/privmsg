@@ -11,6 +11,7 @@ android {
     defaultConfig {
         applicationId providers.gradleProperty('mailboxLab').isPresent() ? 'one.gentoober.privmsg.mailboxlab' : 'one.gentoober.privmsg'
         resValue "string", "privmsg_package", applicationId
+        resValue "string", "privmsg_label", providers.gradleProperty("mailboxLab").isPresent() ? "Privmsg Laboratório" : "Privmsg experimental"
         minSdk 29
         targetSdk 35
     }

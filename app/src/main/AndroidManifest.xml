@@ -10,7 +10,7 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
-    <application android:name="one.gentoober.privmsg.MailboxApplication" android:extractNativeLibs="true" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:hasFragileUserData="false" android:icon="@mipmap/ic_launcher" android:label="Privmsg experimental" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
+    <application android:name="one.gentoober.privmsg.MailboxApplication" android:extractNativeLibs="true" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:hasFragileUserData="false" android:icon="@mipmap/ic_launcher" android:label="@string/privmsg_label" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
         <service android:name=".ConnectionService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Conexões de mensagens privadas pelo Tor ou Nostr" />
         </service>
