@@ -112,4 +112,7 @@ printf '%s\n' "$SIGN_RESULT"
 APK=$(printf '%s\n' "$SIGN_RESULT" | sed -n 's/^APK_PUBLICADO=//p' | tail -1)
 [ -n "$APK" ] && [ -f "$APK" ] || { printf '%s\n' 'APK assinado indisponível.' >&2; exit 1; }
 "$TOOLS/aapt" dump badging "$APK"
+if desktop=$(git config --local --get privmsg.desktopDir 2>/dev/null) && [ -n "$desktop" ]; then
+  python3 "$ROOT/tools/desktop-apk.py" "$desktop" "$APK" "$TOOLS/aapt" "$(git rev-parse --short HEAD)" "$variant"
+fi
 printf '\nAPK: %s\nAssinatura v4: %s.idsig\n' "$APK" "$APK"
