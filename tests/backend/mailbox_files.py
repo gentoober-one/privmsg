@@ -91,10 +91,13 @@ ok("A recupera ✓ ao voltar; ✓✓ só quando os itens aparecem na conversa de
 # Corrupted part: flip bytes in one stored part wrap before B reads it.
 phase("send_small", "a", "sintetico-c.bin")
 with relay():
+    with sqlite3.connect(db) as c:
+        existing = {row[0] for row in c.execute("select id from wraps")}
     phase("publish")
     with sqlite3.connect(db) as c:
-        rows = c.execute("select id, raw from wraps order by stored").fetchall()
-        wid, raw = rows[-1]  # the manifest is published first, so the newest wrap is a part
+        rows = [(wid, raw) for wid, raw in c.execute("select id, raw from wraps") if wid not in existing]
+        assert len(rows) >= 2, "novos envelopes de arquivo indisponíveis"
+        wid, raw = rows[-1]
         i = raw.index('"content":"') + 40
         c.execute("update wraps set raw=? where id=?", (raw[:i] + ("A" if raw[i] != "A" else "B") + raw[i + 1:], wid))
     phase("recv", "ab")
