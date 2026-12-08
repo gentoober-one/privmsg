@@ -12,6 +12,9 @@ import java.util.concurrent.TimeUnit;
 
 /** A live conversation checks regularly. WorkManager also catches up after process death. */
 public final class MailboxApplication extends Application implements Application.ActivityLifecycleCallbacks, BackendProvider.MailboxWake {
+    static final String IMMEDIATE_WAKE = "immediate_wake";
+    static final String PERIODIC_SYNC = "periodic_sync";
+    static final MailboxWakeGate WAKE_GATE = new MailboxWakeGate();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Constraints network = new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build();
     private final Runnable poll = new Runnable() {
@@ -34,18 +37,34 @@ public final class MailboxApplication extends Application implements Application
     }
     private boolean enabled() { return getSharedPreferences("mailbox_worker",0).getBoolean("enabled",false); }
     @Override public void wakeMailbox() {
-        if(enabled()) WorkManager.getInstance(this).enqueueUniqueWork("privmsg-mailbox-now",ExistingWorkPolicy.KEEP,
-            new OneTimeWorkRequest.Builder(MailboxWorker.class).setConstraints(network).build());
+        if (!enabled()) return;
+        String ticket = WAKE_GATE.request();
+        if (ticket == null) return;
+        try {
+            Data input = new Data.Builder().putString(IMMEDIATE_WAKE, ticket).build();
+            Operation operation = WorkManager.getInstance(this).enqueueUniqueWork("privmsg-mailbox-now", ExistingWorkPolicy.APPEND_OR_REPLACE,
+                new OneTimeWorkRequest.Builder(MailboxWorker.class).setInputData(input).setConstraints(network).build());
+            operation.getResult().addListener(() -> {
+                try { operation.getResult().get(); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); WAKE_GATE.started(ticket); }
+                catch (Exception failure) { WAKE_GATE.started(ticket); }
+            }, Runnable::run);
+        } catch (RuntimeException unavailable) {
+            WAKE_GATE.started(ticket);
+            throw unavailable;
+        }
     }
     private void configure() {
         WorkManager manager=WorkManager.getInstance(this);
         if(enabled()) {
-            manager.enqueueUniquePeriodicWork("privmsg-mailbox",ExistingPeriodicWorkPolicy.KEEP,
-                new PeriodicWorkRequest.Builder(MailboxWorker.class,15,TimeUnit.MINUTES).setConstraints(network).build());
+            Data periodic = new Data.Builder().putBoolean(PERIODIC_SYNC, true).build();
+            manager.enqueueUniquePeriodicWork("privmsg-mailbox",ExistingPeriodicWorkPolicy.UPDATE,
+                new PeriodicWorkRequest.Builder(MailboxWorker.class,15,TimeUnit.MINUTES).setInputData(periodic).setConstraints(network).build());
             wakeMailbox();
         } else {
             manager.cancelUniqueWork("privmsg-mailbox");
             manager.cancelUniqueWork("privmsg-mailbox-now");
+            WAKE_GATE.reset();
         }
     }
     @Override public void onCreate() {
