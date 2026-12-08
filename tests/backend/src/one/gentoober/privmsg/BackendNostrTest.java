@@ -55,6 +55,7 @@ public final class BackendNostrTest {
         String id=a.call("status",new JSONObject()).getJSONArray("contacts").getJSONObject(0).getString("id");
         check("nostr".equals(chat(a,id).optString("transport")) && "nostr".equals(a.call("status",new JSONObject()).getJSONArray("contacts").getJSONObject(0).optString("transport")),"transporte Nostr não exposto à interface");
         JSONObject initial=contact(aContext,id), wrapper=new JSONObject(new String(Base64.getUrlDecoder().decode(invite.substring(9)),StandardCharsets.UTF_8));
+        until(() -> NostrBackend.isActive(initial.getString("local_nostr")),"listener do convite não iniciou");
         OpenPgp inviter=new OpenPgp(new GpgEngine(aContext,id));
         inviter.setPassphrase(initial.getString("gpg_passphrase").getBytes(StandardCharsets.US_ASCII));
         String af=chat(a,id).getString("local_fingerprint");
@@ -197,6 +198,34 @@ public final class BackendNostrTest {
         check("key_changed".equals(chat(a,id).getString("state")),"interface não recebeu estado de chave alterada");
         reject(() -> a.call("confirm_fingerprints",args(id)),"confirmação não deve reativar a relação antiga");
         reject(() -> a.call("send_message",args(id).put("text","não deve ser enviada")),"conversa suspensa ainda envia mensagens");
+        Context offlineContext=new Context(new File(argv[0],"nostr-offline-invite"));
+        AndroidBackend offlineBackend=new AndroidBackend(offlineContext);
+        offlineBackend.call("create_profile",new JSONObject());
+        NostrBackend.startEntered=new java.util.concurrent.CountDownLatch(1); NostrBackend.startRelease=new java.util.concurrent.CountDownLatch(1);
+        NostrBackend.pauseNextStart.set(true);
+        java.util.concurrent.atomic.AtomicReference<JSONObject> offlineResult=new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Throwable> offlineFailure=new java.util.concurrent.atomic.AtomicReference<>();
+        Thread offlineCreator=new Thread(() -> {
+            try { offlineResult.set(offlineBackend.call("create_invite_v3",new JSONObject().put("alias","Offline").put("relay","wss://relay.nostr.net"))); }
+            catch(Throwable error) { offlineFailure.set(error); }
+        });
+        offlineCreator.start(); offlineCreator.join(45000);
+        boolean returnedOffline=!offlineCreator.isAlive();
+        if(!returnedOffline) NostrBackend.startRelease.countDown();
+        check(returnedOffline && offlineFailure.get()==null && offlineResult.get()!=null,"convite ficou esperando o relay");
+        check(NostrBackend.startEntered.await(60,TimeUnit.SECONDS),"listener não tentou reconectar em segundo plano");
+        String offlineInvite=offlineResult.get().getString("invite");
+        JSONObject offlineState=new SecureStore(offlineContext).load();
+        String offlineId=offlineState.getJSONObject("contacts").keys().next();
+        JSONObject offlineContact=offlineState.getJSONObject("contacts").getJSONObject(offlineId);
+        check(offlineInvite.equals(offlineContact.getString("invite_text")) && !offlineContact.optBoolean("invite_used"),"convite offline não persistiu");
+        JSONObject signedWrapper=new JSONObject(new String(Base64.getUrlDecoder().decode(offlineInvite.substring(9)),StandardCharsets.UTF_8));
+        OpenPgp offlinePgp=new OpenPgp(new GpgEngine(offlineContext,offlineId));
+        JSONObject offlineBody=new JSONObject(new String(offlinePgp.verifySigned(Base64.getUrlDecoder().decode(signedWrapper.getString("signed")),offlineContact.getString("local_fpr")),StandardCharsets.UTF_8));
+        check(offlineContact.getString("local_nostr").equals(offlineBody.getString("nostr")),"identidade Nostr do convite divergiu");
+        NostrBackend.startRelease.countDown();
+        until(() -> NostrBackend.isActive(offlineContact.getString("local_nostr")),"listener não retomou após reconexão");
+
         Context interruptedContext=new Context(new File(argv[0],"nostr-interrupted"));
         AndroidBackend interruptedBackend=new AndroidBackend(interruptedContext);
         interruptedBackend.call("create_profile",new JSONObject());
@@ -204,8 +233,9 @@ public final class BackendNostrTest {
         NostrBackend.pauseNextStart.set(true);
         java.util.concurrent.atomic.AtomicBoolean interruptedFlag=new java.util.concurrent.atomic.AtomicBoolean();
         Thread creator=new Thread(() -> {
-            try { interruptedBackend.call("create_invite_v3",new JSONObject().put("alias","Teste").put("relay","wss://relay.nostr.net")); }
-            catch(Exception expected) { interruptedFlag.set(Thread.currentThread().isInterrupted()); }
+            try { interruptedBackend.call("accept_invite_v3",new JSONObject().put("alias","Teste").put("invite",offlineInvite)); }
+            catch(Exception expected) { }
+            finally { interruptedFlag.set(Thread.currentThread().isInterrupted()); }
         });
         creator.start();
         check(NostrBackend.startEntered.await(60,TimeUnit.SECONDS),"inicialização controlada não começou");

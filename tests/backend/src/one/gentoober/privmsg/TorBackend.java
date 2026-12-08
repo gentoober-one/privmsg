@@ -43,15 +43,17 @@ public class TorBackend {
     // Simulation only: it does not enforce onion client authorization.
     public TorBackend(Context c,String relation,Handler h,String localPublic,String peerOnion,String peerPrivate) {this(c,relation,h);}
     public void setPeerAuth(String onion,String privateKey) { }
+    static String prepareLocal(Context context,String relation) {
+        return IDENTITIES.computeIfAbsent(context.getFilesDir().toString()+relation,
+            ignored -> SyntheticOnions.create(COUNTER.getAndIncrement()));
+    }
     public void start() throws Exception {
         if (stallStartContext == context) {
             stallStartEntered.countDown();
             if (!stallStartRelease.await(15, TimeUnit.SECONDS)) throw new Exception("start stall timeout");
             if (failStalledStart) throw new Exception("synthetic start failure");
         }
-        int n=COUNTER.getAndIncrement();
-        String candidate = SyntheticOnions.create(n);
-        onion = IDENTITIES.computeIfAbsent(context.getFilesDir().toString() + relation, x -> candidate);
+        onion = prepareLocal(context,relation);
         NETWORK.put(onion,this);
     }
     public String getOnion() throws java.io.IOException { if (onion == null) throw new java.io.IOException("offline"); return onion; }

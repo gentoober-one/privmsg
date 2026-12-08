@@ -370,12 +370,13 @@ public final class AndroidBackend implements PrivmsgBackend {
             if (failure[0] instanceof Exception) throw (Exception) failure[0];
             throw new Exception("Falha ao iniciar conexão", failure[0]);
         }
-        if(version==3) {
+        if(version==3 || c.has("local_onion")) {
             final String actual;
             try { actual=candidate.address(); }
             catch(Exception unavailable) { closeCandidateOrRetain(id,candidate); throw unavailable; }
-            if(!c.optString("local_nostr","").equals(actual)) {
-                closeCandidateOrRetain(id,candidate); throw new Exception("identidade Nostr indisponível");
+            String expected=c.optString(version==3 ? "local_nostr" : "local_onion","");
+            if(!expected.equals(actual)) {
+                closeCandidateOrRetain(id,candidate); throw new Exception("identidade local indisponível");
             }
         }
         connections.put(id, candidate); return candidate;
@@ -556,29 +557,34 @@ public final class AndroidBackend implements PrivmsgBackend {
         String token=c.getString("token"); long expires=c.getLong("invite_expires");
         initializing.add(id);
         try {
-        contacts().put(id,c); save();
-        protectKeyring(id,c,g);
-        try {
-            PeerTransport connection = activate(id);
+            // Generate the onion identity before making the relation durable,
+            // so a crash cannot leave a contact whose identity never existed.
+            if(version!=3) c.put("local_onion",ArtiBackend.createLocalIdentity(context,id));
+            String generatedAddress=c.getString(version==3 ? "local_nostr" : "local_onion");
+            contacts().put(id,c); save();
+            protectKeyring(id,c,g);
             // Another callback may have failed to save and reloaded state while
-            // the backend monitor was released for startup.
+            // the backend monitor was released for key protection.
             c=contacts().getJSONObject(id);
             if (!fpr.equals(c.optString("local_fpr")) || !secretEquals(token,c.optString("token")) || c.optLong("invite_expires")!=expires || c.optBoolean("invite_used",true) || c.optBoolean("blocked") || protocolVersion(c)!=version ||
+                !generatedAddress.equals(c.optString(version==3 ? "local_nostr" : "local_onion","")) ||
                 (version==2 && (!validAuthKey(c.optString("local_auth_public")) || !validAuthKey(c.optString("grant_auth_private"))))) throw new Exception("convite indisponível");
             JSONObject body=new JSONObject().put("v",version).put("conversation",id)
                 .put("fingerprint",fpr).put("token",c.getString("token")).put("expires",c.getLong("invite_expires")).put("nickname",c.opt("local_nickname"));
             if(version==3) {
-                if(!c.getString("local_nostr").equals(connection.address()) || !validRelay(c.optString("relay",""))) throw new Exception("identidade Nostr indisponível");
+                if(!validNostrKey(c.optString("local_nostr","")) || !validRelay(c.optString("relay",""))) throw new Exception("identidade Nostr indisponível");
                 if(!mailboxRelay().isEmpty()) { c.put("mailbox_endpoint",mailboxRelay()); advertiseMailbox(body,c); save(); }
-                body.put("nostr",connection.address()).put("relay",c.getString("relay"));
-            } else body.put("onion",connection.address());
+                body.put("nostr",c.getString("local_nostr")).put("relay",c.getString("relay"));
+            } else {
+                if(!OnionAddress.valid(c.optString("local_onion",""))) throw new Exception("identidade onion indisponível");
+                body.put("onion",c.getString("local_onion"));
+            }
             if(version==2) body.put("auth_private",c.getString("grant_auth_private"));
             JSONObject wrapper=new JSONObject().put("public_key",b64(g.exportPublic(fpr))).put("signed",b64(g.sign(bytes(body),fpr)));
-            schedulePump(id);
             String invite="privmsg"+version+":"+b64(bytes(wrapper));
             // Keep the exact invitation (encrypted state) so it can be shown again
             // until it is accepted, expires or the contact is ended.
-            c.put("invite_text",invite); save();
+            c.put("invite_text",invite); save(); schedulePump(id);
             return okay().put("invite",invite);
         } catch (Exception e) {
             JSONObject current=contacts().optJSONObject(id);
@@ -588,7 +594,6 @@ public final class AndroidBackend implements PrivmsgBackend {
             catch(Exception cleanup) { /* Keep blocked state for explicit cleanup. */ }
             finally { restartOtherConnections(id); }
             throw e;
-        }
         } finally { initializing.remove(id); }
     }
     private JSONObject acceptInvite(JSONObject args,int version) throws Exception {
@@ -1439,6 +1444,7 @@ public final class AndroidBackend implements PrivmsgBackend {
             });
     static { DELIVERY_TIMER.setRemoveOnCancelPolicy(true); }
     private static final long RETRY_MIN_MS = 5000, RETRY_MAX_MS = 300000;
+    private static final long RETRY_TOR_PENDING_BASE_MS = 60000, RETRY_TOR_PENDING_MAX_MS = 72000;
     private static final class PumpSlot {
         java.util.concurrent.ScheduledFuture<?> timer;
         boolean running, requested;
@@ -1516,13 +1522,30 @@ public final class AndroidBackend implements PrivmsgBackend {
             if (slot.requested) { slot.requested=false; slot.failures=0; queuePump(id,slot,0); return; }
             boolean pendingWork=failed || hasPendingWork(c);
             if (!pendingWork) { slot.failures=0; queuePump(id,slot,RETRY_MAX_MS); return; }
-            long base=Math.min(RETRY_MAX_MS, RETRY_MIN_MS << Math.min(slot.failures,6));
+            long delay=retryDelayMillis(c,slot.failures,now());
             slot.failures=Math.min(slot.failures+1,6);
-            // Add jitter without retrying faster than the configured minimum.
-            long spread=Math.min(base/5,RETRY_MAX_MS-base);
-            long delay=base + java.util.concurrent.ThreadLocalRandom.current().nextLong(spread+1);
             queuePump(id,slot,delay);
         }
+    }
+    private static long retryDelayMillis(JSONObject c,int failures,long time) {
+        boolean expedited=hasPendingTorDelivery(c,time);
+        long cap=expedited ? RETRY_TOR_PENDING_BASE_MS : RETRY_MAX_MS;
+        long ceiling=expedited ? RETRY_TOR_PENDING_MAX_MS : RETRY_MAX_MS;
+        long base=Math.min(cap, RETRY_MIN_MS << Math.min(failures,6));
+        long spread=Math.min(base/5,ceiling-base);
+        return base + java.util.concurrent.ThreadLocalRandom.current().nextLong(spread+1);
+    }
+    private static boolean hasPendingTorDelivery(JSONObject c,long time) {
+        int version=c.optInt("protocol_v",1);
+        if ((version!=1 && version!=2) || !verifiedForTraffic(c)) return false;
+        JSONArray messages=c.optJSONArray("messages");
+        if (messages==null) return false;
+        for(int i=0;i<messages.length();i++) {
+            JSONObject message=messages.optJSONObject(i);
+            if (message!=null && !message.has("mailbox_id") && pending(message)
+                    && (!message.has("expires") || message.optLong("expires")>time)) return true;
+        }
+        return false;
     }
     private boolean hasPendingWork(JSONObject c) {
         if(c.optBoolean("invite_expired") || c.optBoolean("join_rejected")) return false;

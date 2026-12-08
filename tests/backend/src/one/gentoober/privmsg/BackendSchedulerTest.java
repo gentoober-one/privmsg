@@ -4,10 +4,50 @@ import android.content.Context;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.util.Map;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Timed retries and listener startup must not depend on UI polling. */
 public final class BackendSchedulerTest {
+    private static long retryDelay(JSONObject contact,int failures,long time) throws Exception {
+        java.lang.reflect.Method method=AndroidBackend.class.getDeclaredMethod("retryDelayMillis",JSONObject.class,int.class,long.class);
+        method.setAccessible(true);
+        return (long)method.invoke(null,contact,failures,time);
+    }
+    private static void checkRetryBounds() throws Exception {
+        long time=1700000000L;
+        JSONObject pending=new JSONObject().put("direction","out").put("cipher","synthetic").put("expires",time+30);
+        JSONObject contact=new JSONObject().put("protocol_v",1).put("local_verified",true).put("peer_verified",true)
+            .put("messages",new JSONArray().put(pending));
+        long[] lower={5000,10000,20000,40000,60000,60000,60000};
+        boolean varied=false;
+        long first=-1;
+        for(int failures=0;failures<lower.length;failures++) for(int sample=0;sample<40;sample++) {
+            long delay=retryDelay(contact,failures,time), low=lower[failures];
+            BackendTest.check(delay>=low && delay<=Math.min(72000,low+low/5),"intervalo Tor fora do limite");
+            if(failures==6) { if(first<0) first=delay; else if(first!=delay) varied=true; }
+        }
+        BackendTest.check(varied,"retentativas sem jitter");
+        contact.put("protocol_v",2);
+        BackendTest.check(retryDelay(contact,6,time)<=72000,"Tor restrito sem limite");
+        pending.remove("cipher"); pending.put("type","attachment").put("delivery","queued");
+        BackendTest.check(retryDelay(contact,6,time)<=72000,"anexo Tor sem limite");
+        pending.put("expires",time);
+        BackendTest.check(retryDelay(contact,6,time)==300000,"item expirado reduziu o intervalo");
+        pending.put("expires",time+30); contact.put("protocol_v",3);
+        BackendTest.check(retryDelay(contact,6,time)==300000,"Nostr alterado");
+        contact.put("protocol_v",1).put("peer_verified",false);
+        BackendTest.check(retryDelay(contact,6,time)==300000,"relação não verificada mudou intervalo");
+        contact.put("peer_verified",true);
+        pending.put("mailbox_id","synthetic");
+        BackendTest.check(retryDelay(contact,6,time)==300000,"item de caixa postal mudou intervalo Tor");
+        pending.remove("mailbox_id"); pending.remove("expires");
+        BackendTest.check(retryDelay(contact,6,time)<=72000,"item antigo sem prazo não foi retomado");
+        pending.put("delivery","delivered");
+        BackendTest.check(retryDelay(contact,6,time)==300000,"item entregue mudou intervalo");
+        contact.put("messages",new JSONArray());
+        BackendTest.check(retryDelay(contact,6,time)==300000,"relação ociosa mudou intervalo");
+    }
     private static JSONObject contact(AndroidBackend backend, String id) throws Exception {
         Field f=AndroidBackend.class.getDeclaredField("state"); f.setAccessible(true);
         synchronized (backend) { return new JSONObject(((JSONObject)f.get(backend)).getJSONObject("contacts").getJSONObject(id).toString()); }
@@ -40,6 +80,7 @@ public final class BackendSchedulerTest {
         });
     }
     public static void main(String[] args) throws Exception {
+        checkRetryBounds();
         File root=new File(args[0],"scheduler");
         Context ca=new Context(new File(root,"a")), cb=new Context(new File(root,"b"));
         AndroidBackend a=new AndroidBackend(ca), b=new AndroidBackend(cb);

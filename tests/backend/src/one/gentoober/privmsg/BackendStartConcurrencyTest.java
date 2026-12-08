@@ -35,6 +35,7 @@ public final class BackendStartConcurrencyTest {
         FutureTask<JSONObject> second = start(() -> backend.call("create_invite", new JSONObject().put("alias", "second")));
         try {
             if (!TorBackend.stallStartEntered.await(10, TimeUnit.SECONDS)) throw new AssertionError("startup did not begin");
+            if (!second.get(5,TimeUnit.SECONDS).getString("invite").startsWith("privmsg1:")) throw new AssertionError("local invite unavailable");
             FutureTask<Boolean> receive = start(() -> {
                 try { TorBackend.inject(context, "not-json".getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
                 catch (Exception expected) { return true; }
@@ -43,7 +44,7 @@ public final class BackendStartConcurrencyTest {
             FutureTask<JSONObject> status = start(() -> backend.call("status", new JSONObject()));
             try {
                 receive.get(1, TimeUnit.SECONDS);
-                if(status.get(1, TimeUnit.SECONDS).getJSONArray("contacts").length()!=1)throw new AssertionError("partially initialized contact visible");
+                if(status.get(1, TimeUnit.SECONDS).getJSONArray("contacts").length()!=2)throw new AssertionError("durable invitation missing");
             } catch (TimeoutException blocked) {
                 throw new AssertionError("existing listener or status blocked by another contact starting", blocked);
             }
@@ -57,8 +58,8 @@ public final class BackendStartConcurrencyTest {
         slowClose(context,backend,peer,id);
         concurrentReload(args[0]);
         TorBackend.closeContext(context);
-        raceLifecycle(args[0],"block",true);
-        raceLifecycle(args[0],"end",false);
+        raceLifecycle(args[0],"block");
+        raceLifecycle(args[0],"end");
         failedStart(args[0]);
         System.out.println("OK: listener and status remain responsive during another contact startup");
     }
@@ -103,36 +104,28 @@ public final class BackendStartConcurrencyTest {
         }
     }
 
-    private static void raceLifecycle(String base, String action, boolean interrupt) throws Exception {
+    private static void raceLifecycle(String base, String action) throws Exception {
         Context context=new Context(new File(base,"lifecycle-"+action));
         AndroidBackend backend=new AndroidBackend(context);
         backend.call("create_profile",new JSONObject());
         backend.call("create_invite",new JSONObject().put("alias","existing"));
         String id=TorBackend.IDENTITIES.keySet().stream().filter(k -> k.startsWith(context.getFilesDir().toString())).findFirst().get().substring(context.getFilesDir().toString().length());
+        String existingOnion=TorBackend.IDENTITIES.get(context.getFilesDir().toString()+id);
+        BackendMultiContactTest.waitFor(() -> TorBackend.NETWORK.containsKey(existingOnion),"existing listener not active");
         TorBackend.stallStartContext=context;
         TorBackend.stallStartEntered=new CountDownLatch(1);TorBackend.stallStartRelease=new CountDownLatch(1);
-        java.util.concurrent.atomic.AtomicReference<Thread> owner=new java.util.concurrent.atomic.AtomicReference<>();
-        java.util.concurrent.atomic.AtomicBoolean succeeded=new java.util.concurrent.atomic.AtomicBoolean();
-        FutureTask<Boolean> create=start(() -> {
-            owner.set(Thread.currentThread());
-            try { backend.call("create_invite",new JSONObject().put("alias","second")); succeeded.set(true); return Thread.currentThread().isInterrupted(); }
-            catch (Exception e) { return Thread.currentThread().isInterrupted(); }
-        });
+        FutureTask<JSONObject> create=start(() -> backend.call("create_invite",new JSONObject().put("alias","second")));
         try {
             if(!TorBackend.stallStartEntered.await(10,TimeUnit.SECONDS))throw new AssertionError("start not reached");
-            if(interrupt)owner.get().interrupt();
+            if(!create.get(5,TimeUnit.SECONDS).has("invite"))throw new AssertionError("invite not available offline");
             FutureTask<JSONObject> operation=start(() -> backend.call(action,BackendMultiContactTest.relation(id)));
             try { operation.get(500,TimeUnit.MILLISECONDS); throw new AssertionError(action+" ran before start completed"); }
             catch(TimeoutException expected) { }
             TorBackend.stallStartContext=null;TorBackend.stallStartRelease.countDown();
-            boolean preserved=create.get(15,TimeUnit.SECONDS);
-            if(interrupt&&!preserved)throw new AssertionError("interrupt not preserved");
-            if(interrupt&&succeeded.get())throw new AssertionError("interrupted invitation was published");
             operation.get(15,TimeUnit.SECONDS);
             JSONObject status=backend.call("status",new JSONObject());
             boolean found=false;
             org.json.JSONArray list=status.getJSONArray("contacts");
-            if(interrupt&&list.length()!=1)throw new AssertionError("interrupted relation remained");
             for(int i=0;i<list.length();i++)if(id.equals(list.getJSONObject(i).getString("id"))) {
                 found=true;if(!"blocked".equals(list.getJSONObject(i).getString("state")))throw new AssertionError("contact not blocked");
             }
@@ -148,19 +141,20 @@ public final class BackendStartConcurrencyTest {
         AndroidBackend backend=new AndroidBackend(context);
         backend.call("create_profile",new JSONObject());
         backend.call("create_invite",new JSONObject().put("alias","existing"));
+        String key=TorBackend.IDENTITIES.keySet().stream().filter(k -> k.startsWith(context.getFilesDir().toString())).findFirst().get();
+        String existingOnion=TorBackend.IDENTITIES.get(key);
+        BackendMultiContactTest.waitFor(() -> TorBackend.NETWORK.containsKey(existingOnion),"existing listener not active");
         TorBackend.stallStartContext=context;TorBackend.failStalledStart=true;
         TorBackend.stallStartEntered=new CountDownLatch(1);TorBackend.stallStartRelease=new CountDownLatch(1);
-        FutureTask<Boolean> create=start(() -> {
-            try { backend.call("create_invite",new JSONObject().put("alias","failure"));return false; }
-            catch(Exception expected) { return true; }
-        });
+        FutureTask<JSONObject> create=start(() -> backend.call("create_invite",new JSONObject().put("alias","failure")));
         try {
             if(!TorBackend.stallStartEntered.await(10,TimeUnit.SECONDS))throw new AssertionError("start not reached");
+            JSONObject created=create.get(5,TimeUnit.SECONDS);
+            if(!created.has("invite"))throw new AssertionError("offline invite missing");
             TorBackend.stallStartRelease.countDown();
-            if(!create.get(15,TimeUnit.SECONDS))throw new AssertionError("start failure ignored");
-            if(backend.call("status",new JSONObject()).getJSONArray("contacts").length()!=1)throw new AssertionError("partial contact remained");
+            if(backend.call("status",new JSONObject()).getJSONArray("contacts").length()!=2)throw new AssertionError("offline invitation removed");
             File[] keyrings=context.getFilesDir().listFiles(f -> f.getName().startsWith("gpg-"));
-            if(keyrings==null||keyrings.length!=1)throw new AssertionError("failed relation keyring remained");
+            if(keyrings==null||keyrings.length!=2)throw new AssertionError("offline identity removed");
         } finally {
             TorBackend.failStalledStart=false;TorBackend.stallStartContext=null;TorBackend.stallStartRelease.countDown();TorBackend.closeContext(context);
         }

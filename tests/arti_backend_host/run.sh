@@ -24,6 +24,9 @@ java -jar "${PRIVMSG_ANDROID_CACHE:-/tmp/privmsg-android-build}/ecj.jar" -17 -en
  tests/arti_backend_host/src/android/content/pm/ApplicationInfo.java tests/arti_backend_host/src/android/content/Context.java \
  tests/arti_backend_host/src/android/system/*.java tests/arti_backend_host/src/one/gentoober/privmsg/*.java \
  app/src/main/java/one/gentoober/privmsg/OnionAddress.java app/src/main/java/one/gentoober/privmsg/ArtiBackend.java
+if [ "${ARTI_LOCAL_IDENTITY_ONLY:-0}" = 1 ]; then
+ java -cp "$TEST_DIR/classes:$TEST_DIR/json.jar" one.gentoober.privmsg.ArtiLocalIdentityTest "$TEST_DIR" "$TEST_DIR/bin"; exit
+fi
 java -cp "$TEST_DIR/classes:$TEST_DIR/json.jar" one.gentoober.privmsg.ArtiStateVisibilityTest
 if [ "${ARTI_VISIBILITY_ONLY:-0}" = 1 ]; then exit; fi
 if [ "${ARTI_TEST_ONLY:-0}" = 1 ]; then

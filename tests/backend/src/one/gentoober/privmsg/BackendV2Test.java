@@ -46,6 +46,7 @@ public final class BackendV2Test {
         OpenPgp inviteOwner=new OpenPgp(new GpgEngine(firstContext,id));
         String issuer=chat(first,id).getString("local_fingerprint");
         JSONObject signedBody=new JSONObject(new String(inviteOwner.verifySigned(java.util.Base64.getUrlDecoder().decode(wrapper.getString("signed")),issuer),java.nio.charset.StandardCharsets.UTF_8));
+        check(initial.getString("local_onion").equals(signedBody.getString("onion")),"onion assinado não corresponde à identidade persistida");
         signedBody.put("auth_private","B".repeat(52)); // invalid final Base32 bits
         wrapper.put("signed",java.util.Base64.getUrlEncoder().encodeToString(inviteOwner.sign(signedBody.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),issuer)));
         String invalidAuth="privmsg2:"+java.util.Base64.getUrlEncoder().encodeToString(wrapper.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));

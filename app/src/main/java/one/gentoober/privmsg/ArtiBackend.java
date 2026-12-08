@@ -401,6 +401,27 @@ public final class ArtiBackend implements AutoCloseable {
         String value=new String(b,StandardCharsets.US_ASCII).trim();
         if(exit!=0 || !validOnion(value))throw new IOException("Identidade indisponível");return value;
     }
+    /** Create a new service identity without starting a Tor connection. */
+    public static String createLocalIdentity(Context context,String id) throws Exception {
+        synchronized(LOCK) {
+            if(context==null || app==null || !app.getFilesDir().equals(context.getApplicationContext().getFilesDir())
+                    || !validId(id) || KNOWN.contains(id) || RELATIONS.containsKey(id))
+                throw new IOException("Relação indisponível");
+            if ((runtime != null && !processAlive(runtime)) || (runtime == null && !RELATIONS.isEmpty())) stopAll();
+            File staged=File.createTempFile("identity-", ".toml",root);
+            try {
+                String config="[storage]\nstate_dir=\""+esc(state)+"\"\ncache_dir=\""+esc(cache)+"\"\n"
+                    +"[proxy]\nsocks_listen=[]\ndns_listen=[]\n[logging]\nconsole=\"error\"\n"
+                    +"[onion_services.\""+id+"\"]\nproxy_ports=[[\"*\",\"destroy\"]]\n";
+                writeAtomically(staged,config);
+                String address;
+                if(RELATIONS.isEmpty()) { try(StateLock ignored=new StateLock()) { address=hss(staged,id,true); } }
+                else address=hss(staged,id,true);
+                KNOWN.add(id);
+                return address;
+            } finally { Files.deleteIfExists(staged.toPath()); }
+        }
+    }
     // Ask Arti's own importer to parse the legacy private key into a disposable
     // keystore; with the legacy provider removed, the derived native address
     // must equal the old hostname. Never mutate the actual native keystore.

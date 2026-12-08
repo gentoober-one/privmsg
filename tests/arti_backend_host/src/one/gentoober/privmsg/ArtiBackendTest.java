@@ -7,7 +7,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 public final class ArtiBackendTest {
- static final String A=repeat('a'), B=repeat('b'), X=repeat('c'), D=repeat('d'), E=repeat('e');
+ static final String A=repeat('a'), B=repeat('b'), X=repeat('c'), D=repeat('d'), E=repeat('e'), F=repeat('f');
  static String repeat(char x){char[] a=new char[64];Arrays.fill(a,x);return new String(a);}
  static void check(boolean b,String reason){if(!b)throw new AssertionError(reason);}
  static void deliver(ArtiBackend from,String host,String expected)throws Exception {
@@ -87,6 +87,11 @@ public final class ArtiBackendTest {
   if(Boolean.getBoolean("privmsg.quick"))return;
   ArtiBackend a=new ArtiBackend(c,A,data->data), b=new ArtiBackend(c,B,data->data);
   a.start();String addrA=a.getOnion();
+  String prepared=ArtiBackend.createLocalIdentity(c,F);
+  check(OnionAddress.valid(prepared) && addrA.equals(a.getOnion()),"criação local afetou serviço ativo");
+  ArtiBackend preparedService=new ArtiBackend(c,F,data->data);preparedService.start();
+  check(prepared.equals(preparedService.getOnion()),"onion preparado divergiu ao conectar");
+  preparedService.close();check(addrA.equals(a.getOnion()),"fechamento alterou serviço existente");
   boolean missing=false;try{ArtiBackend invalid=new ArtiBackend(c,X,data->data);invalid.start();}catch(Exception e){missing=true;}
   check(missing && addrA.equals(a.getOnion()),"falha de relação afetou serviço ativo");
   b.start();String addrB=b.getOnion();check(!addrA.equals(addrB),"onions iguais");

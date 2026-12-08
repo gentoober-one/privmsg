@@ -121,6 +121,10 @@ public final class NostrBackend {
     static void closeContext(Context context) {
         for(NostrBackend backend:ACTIVE.values()) if(backend.context==context) backend.close();
     }
+    static boolean isActive(String address) {
+        NostrBackend backend=ACTIVE.get(address);
+        return backend!=null && backend.running;
+    }
     static byte[] inject(String peer,String author,byte[] frame) throws Exception {
         NostrBackend remote=ACTIVE.get(peer);
         if(remote==null || !remote.running) throw new IOException("offline");

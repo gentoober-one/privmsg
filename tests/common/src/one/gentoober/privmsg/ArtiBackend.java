@@ -41,6 +41,20 @@ public final class ArtiBackend implements AutoCloseable {
         catch(java.lang.reflect.InvocationTargetException e) { throw new java.io.IOException("autorização indisponível",e.getCause()); }
     }
     public static void registerKnownRelations(Context context, Collection<String> ids) { }
+    public static String createLocalIdentity(Context context,String id) throws Exception {
+        try {
+            java.lang.reflect.Method method=TorBackend.class.getDeclaredMethod("prepareLocal",Context.class,String.class);
+            method.setAccessible(true);
+            return (String)method.invoke(null,context,id);
+        } catch(NoSuchMethodException unavailable) {
+            // Some integration fixtures exercise the real C Tor process.
+            TorBackend backend=new TorBackend(context,id,data -> data);
+            try { backend.start(); return backend.getOnion(); }
+            finally { backend.close(); }
+        } catch(java.lang.reflect.InvocationTargetException failure) {
+            throw new IOException("identidade indisponível",failure.getCause());
+        }
+    }
     public static boolean identityUnavailable(String id) { return false; }
     public void start() throws Exception { delegate.start(); }
     public String getOnion() throws IOException { return delegate.getOnion(); }
