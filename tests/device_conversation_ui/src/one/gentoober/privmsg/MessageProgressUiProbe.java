@@ -81,8 +81,17 @@ public final class MessageProgressUiProbe extends Instrumentation {
         Bundle result=new Bundle();
         try {
             openTestActivity();
-            configureSend(false);beginSend("Rápido sintético");
-            check(BackendProvider.messageCompleted.await(10,TimeUnit.SECONDS),"fast send stalled");
+            CountDownLatch workerStarted = new CountDownLatch(1), releaseWorker = new CountDownLatch(1);
+            try {
+                ((java.util.concurrent.ExecutorService)field("worker")).execute(() -> {
+                    workerStarted.countDown();
+                    try { releaseWorker.await(10,TimeUnit.SECONDS); }
+                    catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+                });
+                check(workerStarted.await(10,TimeUnit.SECONDS),"background worker did not start");
+                configureSend(false);beginSend("Rápido sintético");
+                check(BackendProvider.messageCompleted.await(2,TimeUnit.SECONDS),"send waited for unrelated background work");
+            } finally { releaseWorker.countDown(); }
             SystemClock.sleep(3500);waitForIdleSync();
             check(!progressShowing(),"fast send left a late progress dialog");
             configureSend(true);beginSend("Lento sintético");
@@ -134,7 +143,7 @@ public final class MessageProgressUiProbe extends Instrumentation {
             ui(() -> activity.finish());waitForIdleSync();BackendProvider.messageContinue.countDown();
             SystemClock.sleep(500);waitForIdleSync();
             check(!progressShowing(),"progress remained after late destruction");
-            result.putString("result","PASS: fast/slow/failure send delay, duplicate prevention, draft, attachment progress and activity destruction");finish(0,result);
+            result.putString("result","PASS: independent send, fast/slow/failure delay, duplicate prevention, draft, attachment progress and activity destruction");finish(0,result);
         } catch(Throwable failure) {
             result.putString("error",failure.toString()+" cause="+failure.getCause());finish(1,result);
         } finally {

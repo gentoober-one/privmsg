@@ -148,3 +148,18 @@ Validado no host (relay local, `PRIVMSG_MAILBOX_FILES_ONLY=1 ./tests/backend/run
 | Envie um arquivo e não deixe B sincronizar por mais de 7 dias (ou use o relay com retenção curta). | A mostra “Prazo de entrega expirado · toque e segure para reenviar”; o reenvio entrega. | ____ |
 | Tente um arquivo de mais de 8 MiB. | Aviso “Arquivo acima de 8 MiB não cabe na caixa postal”, nada é enviado. | ____ |
 | Crie um convite, abra o QR, feche sem escanear. Abra a conversa pendente e toque em “Ver convite”. | O mesmo convite reaparece (QR, copiar, compartilhar) até ser aceito; depois o botão some. | ____ |
+
+## Relatos de envio, áudio e convite — NÃO EXECUTADO em dois Androids
+
+Use perfis e mensagens descartáveis. Anote o modelo, a versão do Android e do PrivMsg, o transporte de cada conversa e, para caixa postal, se os túneis e o relay estão disponíveis. Não registre textos, convites, fingerprints ou chaves.
+
+| Passo | Resultado esperado | Observado e tempo |
+| --- | --- | --- |
+| Com a rede indisponível, crie um convite Tor novo e outro Nostr em perfis descartáveis. Cronometre até aparecer o convite. | O convite é criado a partir da identidade local. A conexão é retomada em segundo plano. Caso outra inicialização Tor já esteja em curso, a criação pode aguardar. | ______ |
+| Restabeleça a conexão, aceite cada convite em B, compare as fingerprints por outro canal e confirme nos dois lados. | A confirmação bilateral libera a conversa. | ______ |
+| Em uma conversa ativa, pressione enviar e cronometre até o texto aparecer. Anote o estado inicial e o tempo até o recibo. | O texto aparece após ser salvo. A ausência de recibo conserva um estado pendente e não é exibida como entrega. | ______ |
+| Envie áudio normal e distorcido nos dois sentidos. Em cada destinatário, toque em reproduzir e escute até o fim. | O áudio aparece uma vez e pode ser reproduzido por completo no próprio app. | ______ |
+| Repita após alternar entre Wi-Fi e dados e depois de fechar e reabrir os apps. | Os itens pendentes retomam conforme o transporte disponível, sem duplicação. Os áudios recebidos permanecem reproduzíveis. | ______ |
+| Se um item permanecer na fila, registre se o relay e os dois aparelhos estavam disponíveis, tempo decorrido, estado e contador de partes. | Os dados permitem distinguir envio pendente, falta de recibo e falha de reprodução. | ______ |
+
+Esses passos dependem de teste físico. Os ensaios automatizados usam mensagens e áudio sintéticos e não estabelecem a causa dos relatos em aparelhos reais.

@@ -10,6 +10,7 @@ import org.json.JSONObject;
 final class BackendProvider {
     static volatile String lastVoiceMessage;
     static volatile int voicePreviews, audioChunks;
+    static final java.util.Set<Integer> receivedAudioChunks=java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     static volatile CountDownLatch voiceStarted,voiceContinue,voiceCompleted;
     static volatile JSONObject lastEdit;
     static volatile CountDownLatch editCompleted;
@@ -26,7 +27,8 @@ final class BackendProvider {
                 short value=(short)(((i/2)%32<16)?amplitude:-amplitude);
                 samples[i]=(byte)value; samples[i+1]=(byte)(value>>8);
             }
-            return VoiceRecording.wav(samples,false);
+            // The received sample exercises the lower-rate distorted voice path.
+            return VoiceRecording.wav(samples,message.equals(new String(new char[64]).replace('\0','b')));
         }
         String name=message.equals(new String(new char[64]).replace('\0','c')) ? "silence.m4a"
             : message.equals(new String(new char[64]).replace('\0','d')) ? "silence.ogg" : null;
@@ -83,6 +85,7 @@ final class BackendProvider {
                 int part=args.getInt("index"),offset=part*262144;
                 if(part<0 || offset<0 || offset>=all.length)throw new Exception("bloco inválido");
                 lastVoiceMessage=message;audioChunks++;
+                if(message.equals(new String(new char[64]).replace('\0','b'))) receivedAudioChunks.add(part);
                 return new JSONObject().put("ok",true).put("data",Arrays.copyOfRange(all,offset,Math.min(all.length,offset+262144)));
             }
             throw new Exception("unexpected action");

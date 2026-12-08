@@ -1,5 +1,15 @@
 # Estado do desenvolvimento — 3 de dezembro de 2026
 
+## Envio, áudio e convites — 8 de dezembro de 2026
+
+As ações de preparar um texto e abrir um áudio usam executores próprios na interface. A fila de preparação de áudio tem limite e informa falha quando está ocupada. As operações ainda podem aguardar o monitor do backend, e a causa dos relatos nos aparelhos dos usuários não foi confirmada.
+
+Convites Tor v1/v2 e Nostr v3 são assinados e guardados após criar a identidade local. A conexão é iniciada em segundo plano, e o endereço usado pelo transporte é comparado à identidade guardada. Um segundo convite Tor ainda pode aguardar outra inicialização em andamento. Na caixa postal, um acionamento ocorrido durante a sincronização agenda um sucessor limitado. Uma tentativa imediata malsucedida preserva a fila e deixa novas tentativas para eventos de rede, abertura ou agendamento periódico. Para uma entrega Tor pendente, o intervalo entre tentativas é limitado a 60–72 segundos, além do tempo de cada tentativa de conexão e do recebimento do recibo.
+
+Com GnuPG e Tor reais no Linux, a conversa de teste confirmou entrega, recibo perdido, reinício e deduplicação. Nesse ensaio, o reenvio após reinício demorou cerca de 256 segundos antes do novo limite de intervalo. Outro cliente Tor alcançou o serviço durante a espera. O motivo da demora do emissor permanece desconhecido, e a mudança de intervalo ainda precisa ser medida em outra conexão real.
+
+No emulador Android 16, sondas de interface com backend sintético verificaram envio independente, abertura de áudio com outra tarefa bloqueada, saturação da fila e reprodução integral de WAV distorcido. Uma sonda com WorkManager real e backend sintético verificou os acionamentos atuais e legados. Essas sondas não testam comunicação entre dois celulares ou a migração de chaves reais. Os relatos de áudio, lentidão e convite permanecem pendentes de verificação física no [roteiro para dois Androids](ROTEIRO-TESTE-DOIS-ANDROIDS.md).
+
 ## Nova bateria em dois Androids — pendente de teste físico
 
 O [roteiro manual para dois Androids](ROTEIRO-TESTE-DOIS-ANDROIDS.md) está preparado para execução pelos testadores. Nenhum celular físico foi utilizado na execução automatizada desta etapa. A queixa de áudio pendente permanece aberta até que o cenário seja testado nos aparelhos, com resultado e condições registrados no roteiro; sucesso de testes sintéticos não confirma sua resolução.

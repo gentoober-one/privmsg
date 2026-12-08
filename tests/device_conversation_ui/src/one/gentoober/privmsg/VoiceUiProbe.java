@@ -68,11 +68,17 @@ public final class VoiceUiProbe extends Instrumentation {
     }
     private View card(LinearLayout box,int index) {return ((ViewGroup)box.getChildAt(index)).getChildAt(0);}
     private void longPress(View card) throws Exception {
-        int[] xy=new int[2];
-        ui(()->{ScrollView scroll=(ScrollView)field("pageScroll");scroll.smoothScrollTo(0,card.getTop());});
+        android.graphics.Rect visible=new android.graphics.Rect();
+        ui(()->{
+            ScrollView scroll=(ScrollView)field("pageScroll");
+            android.graphics.Rect position=new android.graphics.Rect();
+            card.getDrawingRect(position);
+            scroll.offsetDescendantRectToMyCoords(card,position);
+            scroll.smoothScrollTo(0,Math.max(0,position.top-scroll.getHeight()/3));
+        });
         SystemClock.sleep(500);waitForIdleSync();
-        ui(()->card.getLocationOnScreen(xy));
-        float x=xy[0]+card.getWidth()*.75f,y=xy[1]+card.getHeight()/2f;
+        ui(()->check(card.isShown() && card.getGlobalVisibleRect(visible) && visible.width()>0 && visible.height()>0,"audio card not visible for long press"));
+        float x=visible.left+visible.width()*.75f,y=visible.centerY();
         long down=SystemClock.uptimeMillis();MotionEvent start=MotionEvent.obtain(down,down,MotionEvent.ACTION_DOWN,x,y,0);
         try{sendPointerSync(start);}finally{start.recycle();}
         SystemClock.sleep(ViewConfiguration.getLongPressTimeout()+300);
@@ -92,7 +98,7 @@ public final class VoiceUiProbe extends Instrumentation {
         Bundle result=new Bundle();
         try {
             check(PACKAGE.equals(getTargetContext().getPackageName()) && PACKAGE.equals(getContext().getPackageName()),"test package mismatch");
-            BackendProvider.voicePreviews=0;BackendProvider.audioChunks=0;BackendProvider.lastVoiceMessage=null;
+            BackendProvider.voicePreviews=0;BackendProvider.audioChunks=0;BackendProvider.lastVoiceMessage=null;BackendProvider.receivedAudioChunks.clear();
             activity=(MainActivity)startActivitySync(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             SystemClock.sleep(1000);waitForIdleSync();
             final String relation=id('e'), outgoing=id('a'), incoming=id('b'), m4a=id('c'), ogg=id('d');
@@ -126,7 +132,15 @@ public final class VoiceUiProbe extends Instrumentation {
             AtomicReference<View> audioCard=new AtomicReference<>();
             ui(()->audioCard.set(card(messageBox.get(),1)));
             longPress(audioCard.get());
-            ui(()->{View menu=audioMenu();check(menu!=null,"audio long-press actions absent");});
+            ui(()->{
+                View menu=audioMenu();
+                if(menu==null) {
+                    android.graphics.Rect visible=new android.graphics.Rect();
+                    boolean shown=audioCard.get().getGlobalVisibleRect(visible);
+                    int[] location=new int[2]; audioCard.get().getLocationOnScreen(location);
+                    throw new Exception("audio long-press actions absent; visible="+shown+" bounds="+visible+" position="+location[0]+","+location[1]+" size="+audioCard.get().getWidth()+"x"+audioCard.get().getHeight());
+                }
+            });
             sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);waitForIdleSync();
             long waveDeadline=SystemClock.uptimeMillis()+15000;
             boolean waveformLoaded=false;
@@ -153,8 +167,39 @@ public final class VoiceUiProbe extends Instrumentation {
             String[] ids={outgoing,incoming,m4a,ogg};
             for(int i=0;i<ids.length;i++) {
                 final int index=i;final String expected=ids[i];
-                ui(()->{Button play=button(messageBox.get().getChildAt(index),"Reproduzir áudio");check(play!=null && play.performClick(),"play click failed");});
-                waitPlaying(expected);
+                CountDownLatch workerEntered=new CountDownLatch(1), releaseWorker=new CountDownLatch(1);
+                if(index==1) {
+                    ui(()->((java.util.concurrent.ExecutorService)field("worker")).execute(()->{
+                        workerEntered.countDown();
+                        try { releaseWorker.await(20,TimeUnit.SECONDS); }
+                        catch(InterruptedException e) { Thread.currentThread().interrupt(); }
+                    }));
+                    check(workerEntered.await(5,TimeUnit.SECONDS),"unrelated worker did not start");
+                }
+                try {
+                    ui(()->{Button play=button(messageBox.get().getChildAt(index),"Reproduzir áudio");check(play!=null && play.performClick(),"play click failed");});
+                    waitPlaying(expected);
+                } finally { releaseWorker.countDown(); }
+                if(index==1) {
+                    // Exercise a complete received distorted WAV, including
+                    // reads after the first encrypted-storage chunk.
+                    ui(()->{MediaPlayer player=(MediaPlayer)field("voicePlayer");check(player.getDuration()>=11900,"distorted WAV duration");});
+                    long started=SystemClock.uptimeMillis(), deadline=started+20000;
+                    AtomicBoolean progressed=new AtomicBoolean();
+                    while(SystemClock.uptimeMillis()<deadline) {
+                        AtomicBoolean stopped=new AtomicBoolean();
+                        ui(()->{
+                            MediaPlayer player=(MediaPlayer)field("voicePlayer");
+                            stopped.set(player==null);
+                            if(player!=null && player.isPlaying() && player.getCurrentPosition()>=9000) progressed.set(true);
+                        });
+                        if(stopped.get())break;
+                        SystemClock.sleep(100);
+                    }
+                    check(progressed.get() && SystemClock.uptimeMillis()-started>=10000,"received distorted audio ended before completing");
+                    ui(()->{check(field("voicePlayer")==null,"received distorted audio did not finish");check(button(messageBox.get().getChildAt(index),"Reproduzir áudio")!=null,"received audio control not restored");});
+                    check(BackendProvider.receivedAudioChunks.contains(0) && BackendProvider.receivedAudioChunks.contains(1),"received audio did not load multiple chunks");
+                }
                 if(index==0) {
                     SystemClock.sleep(800);
                     AtomicReference<MediaPlayer> original=new AtomicReference<>();AtomicReference<Integer> before=new AtomicReference<>();
@@ -185,6 +230,22 @@ public final class VoiceUiProbe extends Instrumentation {
             long endDeadline=SystemClock.uptimeMillis()+10000;
             while(SystemClock.uptimeMillis()<endDeadline){AtomicBoolean stopped=new AtomicBoolean();ui(()->stopped.set(field("voicePlayer")==null));if(stopped.get())break;SystemClock.sleep(100);}
             ui(()->{check(field("voicePlayer")==null,"player not released at completion");check(button(messageBox.get().getChildAt(3),"Reproduzir áudio")!=null,"play control not restored after completion");});
+            CountDownLatch audioBusy=new CountDownLatch(1),releaseAudio=new CountDownLatch(1);
+            ui(()->{
+                java.util.concurrent.ExecutorService audio=(java.util.concurrent.ExecutorService)field("audioWorker");
+                audio.execute(()->{audioBusy.countDown();try {releaseAudio.await(20,TimeUnit.SECONDS);} catch(InterruptedException e) {Thread.currentThread().interrupt();}});
+            });
+            try {
+                check(audioBusy.await(5,TimeUnit.SECONDS),"audio worker did not start");
+                ui(()->{
+                    ((java.util.concurrent.ExecutorService)field("audioWorker")).execute(()->{});
+                    Button play=button(messageBox.get().getChildAt(1),"Reproduzir áudio");
+                    check(play!=null && play.performClick(),"audio saturation click failed");
+                    check(field("voicePlayer")==null && field("playingMessage")==null,"rejected request left player active");
+                    check(button(messageBox.get().getChildAt(1),"Reproduzir áudio")!=null,"rejected request left button stuck");
+                });
+                sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);waitForIdleSync();
+            } finally { releaseAudio.countDown(); }
             byte[] pending=new byte[]{42,43,44};
             BackendProvider.voiceStarted=new CountDownLatch(1);BackendProvider.voiceContinue=new CountDownLatch(1);BackendProvider.voiceCompleted=new CountDownLatch(1);
             Class<?> resultType=Class.forName("one.gentoober.privmsg.MainActivity$Result");

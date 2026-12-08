@@ -64,6 +64,11 @@ public final class MainActivity extends Activity {
     private static final int PICK_ATTACHMENT = 42, SAVE_ATTACHMENT = 43, RECORD_VOICE = 44, SCAN_INVITE = 45;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService messageWorker = Executors.newSingleThreadExecutor();
+    // Playback preparation must not wait behind unrelated UI requests.
+    private final ExecutorService audioWorker = new java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        new java.util.concurrent.ArrayBlockingQueue<Runnable>(1), new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
     private PrivmsgBackend backend;
     private LinearLayout root, messages;
     private ScrollView pageScroll;
@@ -159,9 +164,12 @@ public final class MainActivity extends Activity {
         final Dialog[] ownedProgress = new Dialog[1];
         final Runnable[] delayedProgress = new Runnable[1];
         if (!quiet) {
-            String detail = acceptingInvite || "create_invite".equals(action) || "create_invite_v2".equals(action) || "create_invite_v3".equals(action)
-                    ? tr("Preparando a relação e conectando. Pode levar alguns minutos.")
-                    : tr("Aguarde um instante…");
+            String detail;
+            if ("create_invite".equals(action) || "create_invite_v2".equals(action) || "create_invite_v3".equals(action))
+                detail = tr("Preparando convite privado…");
+            else if (acceptingInvite)
+                detail = tr("Preparando a relação e conectando. Pode levar alguns minutos.");
+            else detail = tr("Aguarde um instante…");
             if (delayedMessageProgress) {
                 delayedProgress[0] = () -> {
                     if (!destroyed && !finished.get()) {
@@ -177,7 +185,9 @@ public final class MainActivity extends Activity {
                 progressDialogs.add(ownedProgress[0]);
             }
         }
-        worker.execute(() -> {
+        ExecutorService executor = "send_message".equals(action) ? messageWorker
+                : "audio_info".equals(action) ? audioWorker : worker;
+        Runnable operation = () -> {
             if (sendingVoice) synchronized (voiceSendLock) {
                 if (destroyed) { wipeVoiceDataLocked(); return; }
                 voiceBackendActive = true;
@@ -215,7 +225,23 @@ public final class MainActivity extends Activity {
                     callback.accept(null);
                 } else callback.accept(value);
             });
-        });
+        };
+        if (executor == audioWorker) {
+            try { executor.execute(operation); }
+            catch (java.util.concurrent.RejectedExecutionException busy) {
+                finished.set(true);
+                if (delayedProgress[0] != null) main.removeCallbacks(delayedProgress[0]);
+                if (ownedProgress[0] != null) {
+                    ownedProgress[0].dismiss();
+                    progressDialogs.remove(ownedProgress[0]);
+                    if (progress == ownedProgress[0]) progress = null;
+                }
+                if (!destroyed) {
+                    if (!quiet) alert(tr("Não foi possível concluir"), tr("Tente novamente."));
+                    callback.accept(null);
+                }
+            }
+        } else executor.execute(operation);
     }
     private void showInviteError(String code) {
         switch (code) {
@@ -337,7 +363,7 @@ public final class MainActivity extends Activity {
     @Override public void onDestroy() {
         synchronized (voiceSendLock) { destroyed = true; if (!voiceBackendActive) wipeVoiceDataLocked(); }
         clearWaveforms(); closeVoice(); for (Dialog dialog : progressDialogs) dialog.dismiss(); progressDialogs.clear(); progress = null;
-        main.removeCallbacksAndMessages(null); waveformWorker.shutdownNow(); worker.shutdownNow(); super.onDestroy();
+        main.removeCallbacksAndMessages(null); waveformWorker.shutdownNow(); worker.shutdownNow(); messageWorker.shutdownNow(); audioWorker.shutdownNow(); super.onDestroy();
     }
     private void wipeVoiceDataLocked() {
         if (voiceData != null) { java.util.Arrays.fill(voiceData, (byte) 0); voiceData = null; }
